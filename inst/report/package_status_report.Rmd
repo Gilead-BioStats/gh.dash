@@ -20,8 +20,16 @@ This report summarizes the current release and milestone status for a selection 
 library(gh.dash)
 
 # Use token from params, fallback to automatic discovery
-github_token <- params$token
-repo_tokens <- list(default = github_token, owners = params$ownerTokens)
+repo_tokens <- if (is.list(params$token)) {
+  params$token
+} else {
+  list(default = params$token, owners = NULL)
+}
+if (length(params$ownerTokens)) {
+  keep <- !tolower(names(repo_tokens$owners)) %in% tolower(names(params$ownerTokens))
+  repo_tokens$owners <- c(params$ownerTokens, repo_tokens$owners[keep])
+}
+github_token <- repo_tokens$default
 qualification_registry_url <- params$qualification_registry_url
 qualification_registry <- NULL
 pr_activity_days <- gh.dash:::validate_lookback_days(params$pr_activity_days)

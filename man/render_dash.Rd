@@ -25,7 +25,10 @@ render_dash(
 
 \item{title}{Title for the report.}
 
-\item{token}{GitHub personal access token (optional).}
+\item{token}{GitHub personal access token (optional). For different
+credentials by owner, pass a list with \code{default} and \code{owners} (a named
+character vector of tokens keyed by owner). The default token is also used
+for the qualification registry.}
 
 \item{qualification_registry_url}{URL or file path to the qualification registry CSV (optional).}
 

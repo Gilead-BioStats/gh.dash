@@ -150,3 +150,45 @@ test_that("rendering routes release prefetch and all report sections by owner", 
     expect_equal(unname(call[["token"]]), expected)
   }
 })
+
+test_that("render_dash accepts owner tokens and uses the default for the registry", {
+  skip_if_not_installed("rmarkdown")
+  skip_if_not(rmarkdown::pandoc_available())
+  calls <- list()
+  record <- function(owner, token) {
+    calls[[length(calls) + 1L]] <<- list(owner = owner, token = token)
+    NULL
+  }
+  output_dir <- tempfile()
+  dir.create(output_dir)
+  on.exit(unlink(output_dir, recursive = TRUE), add = TRUE)
+  with_mocked_bindings(
+    render_dash(
+      packages = c("Gilead-RBQM/one", "other/two"),
+      output_dir = output_dir,
+      token = list(default = "default-token", owners = c("Gilead-RBQM" = "rbqm-token")),
+      qualification_registry_url = "registry.csv",
+      tabs = "repo-status"
+    ),
+    .package = "gh.dash",
+    fetch_qualification_registry = function(url, token) record("registry", token),
+    fetch_repo_metadata = function(owner, repo, token) record(owner, token),
+    fetch_releases = function(owner, repo, token) record(owner, token),
+    fetch_open_milestones = function(owner, repo, token) record(owner, token),
+    fetch_open_prs = function(owner, repo, token) record(owner, token),
+    fetch_branch_comparison = function(owner, repo, base, head, token) record(owner, token),
+    fetch_issue_counts = function(owner, repo, token) {
+      record(owner, token)
+      list(issues_snapshot = list(open = NA_integer_, closed = NA_integer_),
+           issues_90day = list(opened = NA_integer_, closed = NA_integer_))
+    }
+  )
+  expect_true(file.exists(file.path(output_dir, "index.html")))
+  expect_true(any(vapply(calls, function(call) call$owner == "registry", logical(1))))
+  expect_true(any(vapply(calls, function(call) call$owner == "Gilead-RBQM", logical(1))))
+  expect_true(any(vapply(calls, function(call) call$owner == "other", logical(1))))
+  for (call in calls) {
+    expected <- if (call$owner == "Gilead-RBQM") "rbqm-token" else "default-token"
+    expect_identical(call$token, expected)
+  }
+})
