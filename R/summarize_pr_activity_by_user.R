@@ -5,7 +5,9 @@
 #'
 #' @param repos Character vector of repositories in the form `owner/repo`.
 #' @param token Optional GitHub personal access token. Defaults to the token
-#'   discovered automatically by the gh package when `NULL`.
+#'   discovered automatically by the gh package when `NULL`. For different
+#'   credentials by owner, pass a list with `default` and `owners` (a named
+#'   character vector of tokens keyed by owner).
 #' @param days Number of days to look back from today (inclusive).
 #' @param use_cache Logical indicating whether to use local disk cache for
 #'   pull request review payloads. Defaults to `TRUE`.
@@ -67,12 +69,13 @@ summarize_pr_activity_by_user <- function(
     repo_parts <- split_repo_slug(owner_repo)
     owner <- repo_parts$owner
     repo <- repo_parts$repo
+    owner_token <- repo_token(token, owner)
 
     pulls_cache_key <- paste(owner, repo, as.character(since_date), sep = "|")
     if (exists(pulls_cache_key, envir = pulls_cache, inherits = FALSE)) {
       pulls <- get(pulls_cache_key, envir = pulls_cache, inherits = FALSE)
     } else {
-      pulls <- fetch_pull_requests_since(owner, repo, token, since_date)
+      pulls <- fetch_pull_requests_since(owner, repo, owner_token, since_date)
       assign(pulls_cache_key, pulls, envir = pulls_cache)
     }
 
@@ -125,7 +128,7 @@ summarize_pr_activity_by_user <- function(
           repo = repo,
           pull_number = number,
           updated_at = updated_at,
-          token = token,
+          token = owner_token,
           use_cache = use_cache,
           cache_dir = cache_dir
         )

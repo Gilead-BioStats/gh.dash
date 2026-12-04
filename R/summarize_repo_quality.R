@@ -56,6 +56,7 @@ summarize_repo_quality <- function(repos, token = NULL, releases_cache = NULL) {
     repo_parts <- split_repo_slug(owner_repo)
     owner <- repo_parts$owner
     repo <- repo_parts$repo
+    owner_token <- repo_token(token, owner)
 
     # Resolve the cached releases for this repo. Distinguish "key present but
     # NULL" (prior fetch failed/rate-limited) from "key absent" (no cache):
@@ -67,7 +68,7 @@ summarize_repo_quality <- function(repos, token = NULL, releases_cache = NULL) {
       NULL
     }
 
-    metadata <- fetch_repo_metadata(owner, repo, token)
+    metadata <- fetch_repo_metadata(owner, repo, owner_token)
     default_branch <- "HEAD"
     is_private <- FALSE
     if (!is.null(metadata)) {
@@ -75,7 +76,7 @@ summarize_repo_quality <- function(repos, token = NULL, releases_cache = NULL) {
       is_private <- metadata$private %||% FALSE
     }
 
-    tree <- fetch_repo_git_tree(owner, repo, default_branch, token)
+    tree <- fetch_repo_git_tree(owner, repo, default_branch, owner_token)
 
     if (is.null(tree)) {
       # API failure (rate-limit or permission error) — surface NA rather than
@@ -93,7 +94,7 @@ summarize_repo_quality <- function(repos, token = NULL, releases_cache = NULL) {
       # Tree was truncated by GitHub (repo too large for a single recursive call);
       # tree-based results (test count, qcthat) are incomplete, but coverage is
       # fetched from releases via a separate API endpoint and is still available.
-      coverage_data <- fetch_coverage_percent(owner, repo, token, releases = repo_releases)
+      coverage_data <- fetch_coverage_percent(owner, repo, owner_token, releases = repo_releases)
       results[[idx]] <- list(
         repo = format_repo_link(owner, repo, is_private = is_private),
         coverage = format_coverage_summary(coverage_data$coverage_percent, coverage_data$release_url),
@@ -126,7 +127,7 @@ summarize_repo_quality <- function(repos, token = NULL, releases_cache = NULL) {
         test_total <- 0L
         any_fetch_failed <- FALSE
         for (path in test_file_paths) {
-          content <- fetch_repo_file_content(owner, repo, path, default_branch, token)
+          content <- fetch_repo_file_content(owner, repo, path, default_branch, owner_token)
           if (is.null(content) || is.null(content$content) || !length(content$content)) {
             any_fetch_failed <- TRUE
             next
@@ -141,7 +142,7 @@ summarize_repo_quality <- function(repos, token = NULL, releases_cache = NULL) {
       }
     }
 
-    coverage_data <- fetch_coverage_percent(owner, repo, token, releases = repo_releases)
+    coverage_data <- fetch_coverage_percent(owner, repo, owner_token, releases = repo_releases)
 
     results[[idx]] <- list(
       repo = format_repo_link(owner, repo, is_private = is_private),

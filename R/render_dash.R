@@ -6,7 +6,10 @@
 #' @param output_dir Directory where the report should be written.
 #' @param output_file Output filename for the rendered report.
 #' @param title Title for the report.
-#' @param token GitHub personal access token (optional).
+#' @param token GitHub personal access token (optional). For different
+#'   credentials by owner, pass a list with `default` and `owners` (a named
+#'   character vector of tokens keyed by owner). The default token is also used
+#'   for the qualification registry.
 #' @param qualification_registry_url URL or file path to the qualification registry CSV (optional).
 #' @param pr_activity_days Number of days to include in PR activity summaries (default: 365).
 #' @param clean Whether to clean intermediate files after rendering.

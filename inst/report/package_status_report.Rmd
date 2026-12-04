@@ -5,6 +5,7 @@ date: "`r format(Sys.time(), '%B %d, %Y %H:%M %Z')`"
 output: html_document
 params:
   token: NULL
+  ownerTokens: NULL
   packageList: NULL
   title: "Tidyverse"
   repo: "gh.dash"
@@ -19,7 +20,16 @@ This report summarizes the current release and milestone status for a selection 
 library(gh.dash)
 
 # Use token from params, fallback to automatic discovery
-github_token <- params$token
+repo_tokens <- if (is.list(params$token)) {
+  params$token
+} else {
+  list(default = params$token, owners = NULL)
+}
+if (length(params$ownerTokens)) {
+  keep <- !tolower(names(repo_tokens$owners)) %in% tolower(names(params$ownerTokens))
+  repo_tokens$owners <- c(params$ownerTokens, repo_tokens$owners[keep])
+}
+github_token <- repo_tokens$default
 qualification_registry_url <- params$qualification_registry_url
 qualification_registry <- NULL
 pr_activity_days <- gh.dash:::validate_lookback_days(params$pr_activity_days)
@@ -50,7 +60,7 @@ releases_cache <- if (
   unique_repos <- unique(repos)
   rl <- lapply(unique_repos, function(r) {
     parts <- gh.dash:::split_repo_slug(r)
-    gh.dash:::fetch_releases(parts$owner, parts$repo, github_token)
+    gh.dash:::fetch_releases(parts$owner, parts$repo, gh.dash:::repo_token(repo_tokens, parts$owner))
   })
   setNames(rl, unique_repos)
 } else {
@@ -71,7 +81,7 @@ status <- if (length(repos) == 0L || !"repo-status" %in% tabs) {
 } else {
   summarize_github_repos(
     repos,
-    token = github_token,
+    token = repo_tokens,
     qualification_registry = qualification_registry,
     releases_cache = releases_cache
   )
@@ -93,7 +103,7 @@ pr_activity <- if (length(repos) == 0L || !"pr-activity" %in% tabs) {
 } else {
   summarize_pr_activity_by_user(
     repos,
-    token = github_token,
+    token = repo_tokens,
     days = pr_activity_days
   )
 }
@@ -108,7 +118,7 @@ quality <- if (!"quality" %in% tabs || length(repos) == 0L) {
 } else {
   gh.dash:::summarize_repo_quality(
     repos,
-    token = github_token,
+    token = repo_tokens,
     releases_cache = releases_cache
   )
 }
