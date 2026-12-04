@@ -47,6 +47,61 @@ test_that("all report pipelines use the token for each repository owner", {
   }
 })
 
+test_that("review, test file and cached release asset requests use owner tokens", {
+  repos <- c("Gilead-RBQM/one", "other/two")
+  tokens <- list(default = "default-token", owners = c("Gilead-RBQM" = "rbqm-token"))
+  calls <- character()
+  record <- function(type, owner, token) {
+    calls <<- c(calls, paste(type, owner, sep = ":"))
+    expected <- if (owner == "Gilead-RBQM") "rbqm-token" else "default-token"
+    expect_identical(token, expected)
+  }
+  timestamp <- format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC")
+  releases <- setNames(lapply(repos, function(repo) {
+    list(list(
+      tag_name = "v1.0.0", draft = FALSE, prerelease = FALSE,
+      html_url = paste0("https://github.com/", repo, "/releases/tag/v1.0.0"),
+      assets = list(list(name = "coverage-summary.json", url = repo))
+    ))
+  }), repos)
+
+  with_mocked_bindings(
+    {
+      summarize_pr_activity_by_user(repos, token = tokens, use_cache = FALSE)
+      quality <- gh.dash:::summarize_repo_quality(repos, token = tokens, releases_cache = releases)
+      expect_equal(quality$test_count, c(1L, 1L))
+      expect_true(all(grepl("88.0%", quality$coverage, fixed = TRUE)))
+    },
+    .package = "gh.dash",
+    fetch_pull_requests_since = function(owner, repo, token, since_date) {
+      list(list(number = 1L, user = list(login = "author"), created_at = timestamp,
+                updated_at = timestamp, state = "open", requested_reviewers = list()))
+    },
+    fetch_pull_request_reviews = function(owner, repo, pull_number, token) {
+      record("review", owner, token)
+      list(list(user = list(login = "reviewer"), submitted_at = timestamp, state = "APPROVED"))
+    },
+    fetch_repo_metadata = function(...) list(private = FALSE, default_branch = "main"),
+    fetch_repo_git_tree = function(...) list(tree = list(list(path = "tests/testthat/test-one.R"))),
+    fetch_repo_file_content = function(owner, repo, path, ref, token) {
+      record("file", owner, token)
+      list(content = base64enc::base64encode(charToRaw("test_that('a', {})")))
+    },
+    fetch_releases = function(...) stop("cached releases must be used"),
+    fetch_release_asset_content = function(url, token) {
+      record("asset", strsplit(url, "/", fixed = TRUE)[[1]][[1]], token)
+      '{"coverage_percent": 88.0}'
+    }
+  )
+
+  expect_setequal(calls, c(
+    "review:Gilead-RBQM", "review:other",
+    "file:Gilead-RBQM", "file:other",
+    "asset:Gilead-RBQM", "asset:other"
+  ))
+  expect_length(calls, 6L)
+})
+
 test_that("rendering routes release prefetch and all report sections by owner", {
   skip_if_not_installed("rmarkdown")
   skip_if_not(rmarkdown::pandoc_available())
