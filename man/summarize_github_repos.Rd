@@ -15,7 +15,9 @@ summarize_github_repos(
 \item{repos}{Character vector of repositories in the form \code{owner/repo}.}
 
 \item{token}{Optional GitHub personal access token. Defaults to the token
-discovered automatically by the gh package when \code{NULL}.}
+discovered automatically by the gh package when \code{NULL}. For different
+credentials by owner, pass a list with \code{default} and \code{owners} (a named
+character vector of tokens keyed by owner).}
 
 \item{qualification_registry}{Optional data frame of qualification metadata
 with columns \code{org}, \code{repo}, \code{version}, \code{release.url}, \code{release.date},

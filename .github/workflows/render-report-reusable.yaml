@@ -12,6 +12,9 @@ on:
       CM_BOT_PRIVATE_KEY:
         description: 'GitHub App private key for cm-operations-bot (optional, takes precedence over GH_DASH_REPOS when provided with CM_BOT_APP_ID)'
         required: false
+      OWNER_REPOS_TOKEN:
+        description: 'Optional read-only token for repositories owned by owner-repos-token-owner'
+        required: false
     inputs:
       ref:
         description: Git reference or SHA to check out
@@ -19,6 +22,16 @@ on:
         type: string
       title:
         description: Report title
+        required: false
+        type: string
+        default: ""
+      owner-repos-token-owner:
+        description: Organization whose repositories use OWNER_REPOS_TOKEN
+        required: false
+        type: string
+        default: ""
+      package-ref:
+        description: Optional gh.dash package ref to install
         required: false
         type: string
         default: ""
@@ -122,8 +135,13 @@ jobs:
       - name: Install gh.dash from GitHub
         if: ${{ github.repository != 'Gilead-BioStats/gh.dash' }}
         shell: Rscript {0}
+        env:
+          GH_DASH_PACKAGE_REF: ${{ inputs.package-ref }}
         run: |
-          remotes::install_github("Gilead-BioStats/gh.dash")
+          ref <- Sys.getenv("GH_DASH_PACKAGE_REF")
+          repo <- "Gilead-BioStats/gh.dash"
+          if (nzchar(ref)) repo <- paste0(repo, "@", ref)
+          remotes::install_github(repo)
 
       - name: Fetch qualification registry (sparse checkout)
         if: ${{ inputs.qual-repo != '' && inputs.qual-path != '' }}
@@ -162,7 +180,36 @@ jobs:
 
       - name: Render package status report
         shell: Rscript {0}
+        env:
+          GH_DASH_OWNER: ${{ inputs.owner-repos-token-owner }}
+          GH_DASH_OWNER_TOKEN: ${{ secrets.OWNER_REPOS_TOKEN }}
         run: |
+          owner <- Sys.getenv("GH_DASH_OWNER")
+          owner_token <- Sys.getenv("GH_DASH_OWNER_TOKEN")
+          if (xor(nzchar(owner), nzchar(owner_token))) {
+            stop("Both owner-repos-token-owner and OWNER_REPOS_TOKEN must be supplied.")
+          }
+          pkg_list_path <- "${{ inputs.pkg-list-path }}"
+          repos <- if (nzchar(pkg_list_path)) {
+            pkg_file <- file.path(Sys.getenv("GITHUB_WORKSPACE"), pkg_list_path)
+            if (!file.exists(pkg_file)) {
+              stop("Package list CSV not found at ", pkg_file)
+            }
+            read.csv(pkg_file, stringsAsFactors = FALSE)$repo
+          } else {
+            character(0)
+          }
+          repos <- trimws(as.character(repos))
+          repos <- repos[nzchar(repos)]
+          if (nzchar(owner)) {
+            owner_repos <- repos[tolower(sub("/.*$", "", repos)) == tolower(owner)]
+            for (slug in owner_repos) {
+              parts <- strsplit(slug, "/", fixed = TRUE)[[1]]
+              if (length(parts) != 2L) stop("Invalid repository slug: ", slug)
+              gh::gh("GET /repos/{owner}/{repo}", owner = parts[[1]], repo = parts[[2]],
+                     .token = owner_token)
+            }
+          }
           output_subdir <- "${{ inputs.output-subdir }}"
           output_dir <- if (nzchar(output_subdir)) {
             file.path("report", output_subdir)
@@ -170,32 +217,19 @@ jobs:
             "report"
           }
           dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+          report_params <- list(
+            token = Sys.getenv("GITHUB_PAT"),
+            title = "${{ inputs.title }}",
+            repo = "${{ github.repository }}",
+            packageList = repos,
+            qualification_registry_url = Sys.getenv("GH_DASH_QUAL_REGISTRY_URL", unset = "")
+          )
+          if (nzchar(owner)) report_params$ownerTokens <- setNames(owner_token, owner)
           rmarkdown::render(
             input = system.file("report", "package_status_report.Rmd", package = "gh.dash"),
             output_dir = output_dir,
             output_file = "index.html",
-            params = list(
-              token = Sys.getenv("GITHUB_PAT"),
-              title = "${{ inputs.title }}",
-              repo = "${{ github.repository }}",
-              packageList = {
-                pkg_list_path <- "${{ inputs.pkg-list-path }}"
-                repos <- if (nzchar(pkg_list_path)) {
-                  pkg_file <- file.path(Sys.getenv("GITHUB_WORKSPACE"), pkg_list_path)
-                  if (!file.exists(pkg_file)) {
-                    stop("Package list CSV not found at ", pkg_file)
-                  }
-                  read.csv(pkg_file, stringsAsFactors = FALSE)$repo
-                } else {
-                  character(0)
-                }
-                repos <- as.character(repos)
-                repos <- trimws(repos)
-                repos <- repos[nzchar(repos)]
-                repos
-              },
-              qualification_registry_url = Sys.getenv("GH_DASH_QUAL_REGISTRY_URL", unset = "")
-            )
+            params = report_params
           )
 
       - name: Determine deploy folder

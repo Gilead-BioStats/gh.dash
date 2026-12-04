@@ -4,7 +4,9 @@
 #' set of GitHub repositories and returns a data frame summarizing their status.
 #' @param repos Character vector of repositories in the form `owner/repo`.
 #' @param token Optional GitHub personal access token. Defaults to the token
-#'   discovered automatically by the gh package when `NULL`.
+#'   discovered automatically by the gh package when `NULL`. For different
+#'   credentials by owner, pass a list with `default` and `owners` (a named
+#'   character vector of tokens keyed by owner).
 #' @param qualification_registry Optional data frame of qualification metadata
 #'   with columns `org`, `repo`, `version`, `release.url`, `release.date`,
 #'   `qualification.url`, and `qualification.date`.
@@ -39,21 +41,22 @@ summarize_github_repos <- function(
     repo_parts <- split_repo_slug(owner_repo)
     owner <- repo_parts$owner
     repo <- repo_parts$repo
+    owner_token <- repo_token(token, owner)
 
     cache_key <- paste(owner, repo, sep = "/")
     if (exists(cache_key, envir = repo_snapshot_cache, inherits = FALSE)) {
       snapshot <- get(cache_key, envir = repo_snapshot_cache, inherits = FALSE)
     } else {
-      metadata <- fetch_repo_metadata(owner, repo, token)
+      metadata <- fetch_repo_metadata(owner, repo, owner_token)
       releases <- if (cache_key %in% names(releases_cache)) {
         releases_cache[[cache_key]] %||% list()
       } else {
-        fetch_releases(owner, repo, token)
+        fetch_releases(owner, repo, owner_token)
       }
-      milestones <- fetch_open_milestones(owner, repo, token)
-      pr_count <- fetch_open_prs(owner, repo, token)
-      comparison <- fetch_branch_comparison(owner, repo, base = "main", head = "dev", token = token)
-      issue_counts  <- fetch_issue_counts(owner, repo, token)
+      milestones <- fetch_open_milestones(owner, repo, owner_token)
+      pr_count <- fetch_open_prs(owner, repo, owner_token)
+      comparison <- fetch_branch_comparison(owner, repo, base = "main", head = "dev", token = owner_token)
+      issue_counts  <- fetch_issue_counts(owner, repo, owner_token)
 
       snapshot <- list(
         metadata = metadata,
