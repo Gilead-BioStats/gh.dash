@@ -55,7 +55,9 @@ test_that("rendering routes release prefetch and all report sections by owner", 
     calls[[length(calls) + 1L]] <<- c(owner = owner, token = token)
     NULL
   }
-  output_dir <- withr::local_tempdir()
+  output_dir <- tempfile()
+  dir.create(output_dir)
+  on.exit(unlink(output_dir, recursive = TRUE), add = TRUE)
   with_mocked_bindings(
     rmarkdown::render(
       input = system.file("report", "package_status_report.Rmd", package = "gh.dash"),
@@ -85,6 +87,8 @@ test_that("rendering routes release prefetch and all report sections by owner", 
     fetch_repo_git_tree = function(owner, repo, ref, token) record(owner, token)
   )
   expect_true(file.exists(file.path(output_dir, "package_status_report.html")))
+  html <- readLines(file.path(output_dir, "package_status_report.html"), warn = FALSE)
+  expect_false(any(grepl("rbqm-token|default-token", html)))
   expect_true(length(calls) >= 16L)
   for (call in calls) {
     expected <- if (call[["owner"]] == "Gilead-RBQM") "rbqm-token" else "default-token"
