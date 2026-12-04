@@ -186,8 +186,8 @@ jobs:
         run: |
           owner <- Sys.getenv("GH_DASH_OWNER")
           owner_token <- Sys.getenv("GH_DASH_OWNER_TOKEN")
-          if (xor(nzchar(owner), nzchar(owner_token))) {
-            stop("Both owner-repos-token-owner and OWNER_REPOS_TOKEN must be supplied.")
+          if (nzchar(owner) && !nzchar(owner_token)) {
+            stop("OWNER_REPOS_TOKEN must be supplied when owner-repos-token-owner is set.")
           }
           pkg_list_path <- "${{ inputs.pkg-list-path }}"
           repos <- if (nzchar(pkg_list_path)) {
