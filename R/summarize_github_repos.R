@@ -11,6 +11,9 @@
 #' @param releases_cache Optional named list of pre-fetched releases, keyed by
 #'   `"owner/repo"`. When an entry is present for a repo, the internal
 #'   `fetch_releases()` call is skipped.
+#' @param metadata_cache Optional environment for sharing successful repository
+#'   metadata lookups within a report. Entries contain the explicit token and
+#'   must not be persisted or shared. Automatic credentials are not cached.
 #'
 #' @return A data frame with columns `repo`, `latest_release`, `upcoming_milestones`,
 #'   `issue_summary`, `open_prs`, `dev_branch_status`, and `ytd_releases`.
@@ -25,7 +28,8 @@ summarize_github_repos <- function(
   repos,
   token = NULL,
   qualification_registry = NULL,
-  releases_cache = NULL
+  releases_cache = NULL,
+  metadata_cache = NULL
 ) {
   validate_repo_vector(repos)
 
@@ -44,7 +48,7 @@ summarize_github_repos <- function(
     if (exists(cache_key, envir = repo_snapshot_cache, inherits = FALSE)) {
       snapshot <- get(cache_key, envir = repo_snapshot_cache, inherits = FALSE)
     } else {
-      metadata <- fetch_repo_metadata(owner, repo, token)
+      metadata <- fetch_repo_metadata_cached(owner, repo, token, metadata_cache)
       releases <- if (cache_key %in% names(releases_cache)) {
         releases_cache[[cache_key]] %||% list()
       } else {

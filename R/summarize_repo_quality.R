@@ -46,7 +46,7 @@ count_test_that_calls <- function(source_text) {
 #' @return Data frame with columns `repo`, `coverage`, `test_count`, and `qcthat_status`.
 #' @keywords internal
 #' @noRd
-summarize_repo_quality <- function(repos, token = NULL, releases_cache = NULL) {
+summarize_repo_quality <- function(repos, token = NULL, releases_cache = NULL, metadata_cache = NULL) {
   validate_repo_vector(repos)
 
   results <- vector("list", length(repos))
@@ -67,7 +67,7 @@ summarize_repo_quality <- function(repos, token = NULL, releases_cache = NULL) {
       NULL
     }
 
-    metadata <- fetch_repo_metadata(owner, repo, token)
+    metadata <- fetch_repo_metadata_cached(owner, repo, token, metadata_cache)
     default_branch <- "HEAD"
     is_private <- FALSE
     if (!is.null(metadata)) {

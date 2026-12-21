@@ -116,6 +116,26 @@ fetch_repo_metadata <- function(owner, repo, token) {
   )
 }
 
+fetch_repo_metadata_cached <- function(owner, repo, token, cache = NULL) {
+  if (is.null(cache) || !is.character(token) || length(token) != 1L ||
+      is.na(token) || !nzchar(token)) {
+    return(fetch_repo_metadata(owner, repo, token))
+  }
+  key <- paste(owner, repo, sep = "/")
+  if (exists(key, envir = cache, inherits = FALSE)) {
+    entry <- get(key, envir = cache, inherits = FALSE)
+    if (identical(entry$token, token)) {
+      return(entry$metadata)
+    }
+  }
+
+  metadata <- fetch_repo_metadata(owner, repo, token)
+  if (!is.null(metadata)) {
+    assign(key, list(token = token, metadata = metadata), envir = cache)
+  }
+  metadata
+}
+
 #' Fetch branch comparison from GitHub API
 #'
 #' Internal function to compare two branches in a GitHub repository.
