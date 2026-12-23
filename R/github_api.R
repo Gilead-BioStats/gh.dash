@@ -38,6 +38,8 @@ fetch_open_milestones <- function(owner, repo, token) {
     owner = owner,
     repo = repo,
     state = "open",
+    sort = "due_on",
+    direction = "asc",
     per_page = 100,
     .token = token
   )

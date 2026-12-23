@@ -9,6 +9,7 @@ This release adds a new Quality tab, improves repository summary reporting, and 
 - Added a **Quality** tab to the dashboard.
 - Added a **Coverage** column to the Quality tab.
 - Added totals columns in the PR tab and a total releases row to improve portfolio-level visibility.
+- Added accessible sorting to each Repository Status column, with repository-aware sort values and missing data kept last.
 
 ## Improvements
 

@@ -295,6 +295,32 @@ styles <- c(
   "  color: #475569;",
   "}",
   "",
+  ".status-table__sort-button {",
+  "  appearance: none;",
+  "  border: 0;",
+  "  padding: 0;",
+  "  background: transparent;",
+  "  color: inherit;",
+  "  font: inherit;",
+  "  letter-spacing: inherit;",
+  "  text-align: inherit;",
+  "  text-transform: inherit;",
+  "  cursor: pointer;",
+  "}",
+  "",
+  ".status-table__sort-button:focus-visible {",
+  "  outline: 2px solid #0284c7;",
+  "  outline-offset: 3px;",
+  "  border-radius: 0.15rem;",
+  "}",
+  "",
+  ".status-table__sort-indicator {",
+  "  display: inline-block;",
+  "  min-width: 1em;",
+  "  margin-left: 0.25rem;",
+  "  color: #0284c7;",
+  "}",
+  "",
   ".info-icon {",
   "  display: inline-flex;",
   "  align-items: center;",
@@ -478,34 +504,46 @@ render_status_table <- function(df) {
     return(htmltools::div(class = "empty-state", "No repositories available."))
   }
 
+  sort_value <- function(html) {
+    match <- regmatches(html, regexec('data-sort-value="([^"]*)"', html))
+    if (length(match[[1]]) < 2L) "" else match[[1]][[2]]
+  }
+
   rows <- lapply(seq_len(nrow(df)), function(i) {
     htmltools::tags$tr(
       htmltools::tags$td(
         class = "status-table__cell status-table__cell--repo col-repo",
+        `data-sort-value` = sort_value(df$repo[[i]]),
         htmltools::HTML(df$repo[[i]])
       ),
       htmltools::tags$td(
         class = "status-table__cell col-latest-release",
+        `data-sort-value` = sort_value(df$latest_release[[i]]),
         htmltools::HTML(df$latest_release[[i]])
       ),
       htmltools::tags$td(
         class = "status-table__cell col-open-milestones",
+        `data-sort-value` = sort_value(df$upcoming_milestones[[i]]),
         htmltools::HTML(df$upcoming_milestones[[i]])
       ),
       htmltools::tags$td(
         class = "status-table__cell col-issues",
+        `data-sort-value` = sort_value(df$issue_summary[[i]]),
         htmltools::HTML(df$issue_summary[[i]])
       ),
       htmltools::tags$td(
         class = "status-table__cell col-open-prs",
+        `data-sort-value` = sort_value(df$open_prs[[i]]),
         htmltools::HTML(df$open_prs[[i]])
       ),
       htmltools::tags$td(
         class = "status-table__cell col-dev-status",
+        `data-sort-value` = sort_value(df$dev_branch_status[[i]]),
         htmltools::HTML(df$dev_branch_status[[i]])
       ),
       htmltools::tags$td(
         class = "status-table__cell status-table__cell--right col-releases",
+        `data-sort-value` = sort_value(df$ytd_releases[[i]]),
         htmltools::HTML(df$ytd_releases[[i]])
       )
     )
@@ -531,6 +569,27 @@ render_status_table <- function(df) {
   }
 
   total_prs <- sum(vapply(df$open_prs, extract_number, integer(1)))
+
+  sortable_header <- function(class, type, label) {
+    htmltools::tags$th(
+      scope = "col",
+      class = class,
+      `aria-sort` = "none",
+      htmltools::tags$button(
+        type = "button",
+        class = "status-table__sort-button",
+        `data-sort-type` = type,
+        htmltools::tagList(
+          label,
+          htmltools::tags$span(
+            class = "status-table__sort-indicator",
+            `aria-hidden` = "true",
+            "\u2195"
+          )
+        )
+      )
+    )
+  }
 
   tfoot <- htmltools::tags$tfoot(
     htmltools::tags$tr(
@@ -600,14 +659,14 @@ render_status_table <- function(df) {
           class = "status-table",
           htmltools::tags$thead(
             htmltools::tags$tr(
-              htmltools::tags$th(scope = "col", class = "col-repo", "Repository"),
-              htmltools::tags$th(scope = "col", class = "col-latest-release", "Latest release"),
-              htmltools::tags$th(scope = "col", class = "col-open-milestones", "Open milestones"),
-              htmltools::tags$th(scope = "col", class = "col-issues", "Issues (open/closed)"),
-              htmltools::tags$th(scope = "col", class = "col-open-prs", "Open PRs"),
-              htmltools::tags$th(
-                scope = "col",
-                class = "col-dev-status",
+              sortable_header("col-repo", "text", "Repository"),
+              sortable_header("col-latest-release", "date", "Latest release"),
+              sortable_header("col-open-milestones", "number", "Open milestones"),
+              sortable_header("col-issues", "number", "Issues (open/closed)"),
+              sortable_header("col-open-prs", "number", "Open PRs"),
+              sortable_header(
+                "col-dev-status",
+                "number",
                 htmltools::tagList(
                   "Dev status",
                   htmltools::tags$span(
@@ -619,9 +678,9 @@ render_status_table <- function(df) {
                   )
                 )
               ),
-              htmltools::tags$th(
-                scope = "col",
-                class = "status-table__cell--right col-releases",
+              sortable_header(
+                "status-table__cell--right col-releases",
+                "number",
                 htmltools::tagList(
                   "# Releases",
                   htmltools::tags$span(
@@ -1038,6 +1097,64 @@ column_settings_js <- c(
   "(function() {",
   "  var wrappers = document.querySelectorAll('.status-table-wrapper');",
   "  wrappers.forEach(function(wrapper) {",
+  "    var table = wrapper.querySelector('.status-table');",
+  "    var sortButtons = wrapper.querySelectorAll('.status-table__sort-button');",
+  "    if (table && sortButtons.length) {",
+  "      sortButtons.forEach(function(button) {",
+  "        button.addEventListener('click', function(event) {",
+  "          if (event.target.closest('.info-icon')) return;",
+  "          var header = button.closest('th');",
+  "          var tbody = table.tBodies[0];",
+  "          if (!header || !tbody) return;",
+  "",
+  "          var direction = header.getAttribute('aria-sort') === 'ascending' ? 'descending' : 'ascending';",
+  "          var type = button.getAttribute('data-sort-type');",
+  "          var columnIndex = header.cellIndex;",
+  "          var rows = Array.prototype.slice.call(tbody.rows).map(function(row, index) {",
+  "            return { row: row, index: index };",
+  "          });",
+  "",
+  "          function sortValue(row) {",
+  "            var cell = row.cells[columnIndex];",
+  "            if (!cell) return null;",
+  "            var value = cell.getAttribute('data-sort-value');",
+  "            if (value === null || value.trim() === '') return null;",
+  "            if (type === 'number') {",
+  "              var number = Number(value);",
+  "              return Number.isFinite(number) ? number : null;",
+  "            }",
+  "            if (type === 'date') {",
+  "              var date = Date.parse(value);",
+  "              return Number.isFinite(date) ? date : null;",
+  "            }",
+  "            return value;",
+  "          }",
+  "",
+  "          rows.sort(function(left, right) {",
+  "            var leftValue = sortValue(left.row);",
+  "            var rightValue = sortValue(right.row);",
+  "            if (leftValue === null && rightValue !== null) return 1;",
+  "            if (rightValue === null && leftValue !== null) return -1;",
+  "            if (leftValue === null && rightValue === null) return left.index - right.index;",
+  "            var comparison = type === 'text'",
+  "              ? leftValue.localeCompare(rightValue, undefined, { numeric: true, sensitivity: 'base' })",
+  "              : leftValue - rightValue;",
+  "            if (comparison === 0) return left.index - right.index;",
+  "            return direction === 'ascending' ? comparison : -comparison;",
+  "          });",
+  "",
+  "          rows.forEach(function(item) { tbody.appendChild(item.row); });",
+  "          sortButtons.forEach(function(otherButton) {",
+  "            var otherHeader = otherButton.closest('th');",
+  "            var active = otherButton === button;",
+  "            if (otherHeader) otherHeader.setAttribute('aria-sort', active ? direction : 'none');",
+  "            var indicator = otherButton.querySelector('.status-table__sort-indicator');",
+  "            if (indicator) indicator.textContent = active ? (direction === 'ascending' ? '\u2191' : '\u2193') : '\u2195';",
+  "          });",
+  "        });",
+  "      });",
+  "    }",
+  "",
   "    var button = wrapper.querySelector('.column-settings__button');",
   "    var panel = wrapper.querySelector('.column-settings__panel');",
   "    if (!button || !panel) return;",
