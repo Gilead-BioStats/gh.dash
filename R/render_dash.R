@@ -19,7 +19,7 @@
 #'   tabs. If `"quality"` is included, the Quality API calls are performed;
 #'   otherwise they are skipped.
 #' @param pr_review_method PR review retrieval method: `"rest"` (default) or
-#'   experimental `"graphql"` batching, which bypasses the disk review cache.
+#'   `"graphql"` batching, which bypasses the disk review cache.
 #'
 #' @return The path to the rendered HTML report (invisibly).
 #' @export

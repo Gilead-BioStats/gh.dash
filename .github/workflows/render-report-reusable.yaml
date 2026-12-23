@@ -36,7 +36,7 @@ on:
         type: string
         default: ""
       pr-review-method:
-        description: Review retrieval method (rest or experimental graphql batching)
+        description: Review retrieval method (rest or graphql batching)
         required: false
         type: string
         default: "rest"

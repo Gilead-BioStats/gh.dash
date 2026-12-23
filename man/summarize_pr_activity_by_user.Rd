@@ -30,7 +30,7 @@ pull request review payloads. Defaults to \code{TRUE}.}
 appropriate default cache location is used.}
 
 \item{review_method}{Review retrieval method. The default \code{"rest"} preserves
-existing behavior. Experimental \code{"graphql"} batches requests per repository
+existing behavior. \code{"graphql"} batches requests per repository
 and fails on incomplete responses; it bypasses the disk review cache.}
 }
 \value{

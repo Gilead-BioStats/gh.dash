@@ -44,7 +44,7 @@ tabs. If \code{"quality"} is included, the Quality API calls are performed;
 otherwise they are skipped.}
 
 \item{pr_review_method}{PR review retrieval method: \code{"rest"} (default) or
-experimental \code{"graphql"} batching, which bypasses the disk review cache.}
+\code{"graphql"} batching, which bypasses the disk review cache.}
 }
 \value{
 The path to the rendered HTML report (invisibly).

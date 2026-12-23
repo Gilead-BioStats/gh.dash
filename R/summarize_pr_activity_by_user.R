@@ -14,7 +14,7 @@
 #' @param cache_dir Optional cache directory path. When `NULL`, a platform-
 #'   appropriate default cache location is used.
 #' @param review_method Review retrieval method. The default `"rest"` preserves
-#'   existing behavior. Experimental `"graphql"` batches requests per repository
+#'   existing behavior. `"graphql"` batches requests per repository
 #'   and fails on incomplete responses; it bypasses the disk review cache.
 #'
 #' @return A data frame with columns `user`, `prs_opened`, `prs_opened_active`,
