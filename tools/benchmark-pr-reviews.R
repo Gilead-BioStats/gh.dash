@@ -16,7 +16,24 @@ fetch_pulls <- gh.dash:::fetch_pull_requests_since
 summarize_prs <- gh.dash::summarize_pr_activity_by_user
 summarize_status <- gh.dash::summarize_github_repos
 summarize_quality <- gh.dash:::summarize_repo_quality
+request <- gh::gh
 
+wait_for_budget <- function() {
+  for (attempt in seq_len(6L)) {
+    core <- request("GET /rate_limit", .token = token)$resources$core
+    if (is.null(core$remaining) || is.null(core$reset) ||
+        is.null(core$limit) || core$limit < 4500L) {
+      stop("Cannot establish a sufficient REST quota for a full benchmark pair.")
+    }
+    if (core$remaining >= 4500L) return(invisible(NULL))
+    seconds <- max(60, core$reset - as.numeric(Sys.time()) + 30)
+    cat(sprintf("Waiting %.0f seconds for REST quota outside measured renders.\n", seconds))
+    Sys.sleep(seconds)
+  }
+  stop("REST quota remains insufficient; benchmark stopped without further load.")
+}
+
+wait_for_budget()
 snapshot_started <- proc.time()[["elapsed"]]
 frozen_pulls <- setNames(lapply(repos, function(slug) {
   parts <- gh.dash:::split_repo_slug(slug)
@@ -31,9 +48,22 @@ cat("gh", as.character(utils::packageVersion("gh")),
 
 measure <- function(method) {
   metrics <- new.env(parent = emptyenv())
+  all_metrics <- new.env(parent = emptyenv())
+  all_metrics$calls <- all_metrics$errors <- 0L
   old <- options(gh.dash.pr_metrics = metrics)
   on.exit(options(old))
   captured <- new.env(parent = emptyenv())
+  testthat::local_mocked_bindings(
+    gh = function(...) {
+      all_metrics$calls <- all_metrics$calls + 1L
+      tryCatch(request(...), error = function(err) {
+        all_metrics$errors <- all_metrics$errors + 1L
+        # Do not let safe_gh turn a failed request into a plausible empty table.
+        stop("Benchmark API request failed; incomplete report discarded.", call. = FALSE)
+      })
+    },
+    .package = "gh"
+  )
   testthat::local_mocked_bindings(
     fetch_pull_requests_since = function(owner, repo, token, since_date) {
       # Pay the real listing cost in both arms, but compare the same PR snapshot.
@@ -48,11 +78,15 @@ measure <- function(method) {
       captured$prs
     },
     summarize_github_repos = function(...) {
+      started <- proc.time()[["elapsed"]]
       captured$status <- summarize_status(...)
+      captured$status_seconds <- proc.time()[["elapsed"]] - started
       captured$status
     },
     summarize_repo_quality = function(...) {
+      started <- proc.time()[["elapsed"]]
       captured$quality <- summarize_quality(...)
+      captured$quality_seconds <- proc.time()[["elapsed"]] - started
       captured$quality
     },
     .package = "gh.dash"
@@ -70,9 +104,14 @@ measure <- function(method) {
     envir = new.env()
   )
   elapsed <- proc.time()[["elapsed"]] - started
+  if (all_metrics$errors > 0L) stop("Benchmark API errors invalidate this render.")
   list(
     row = data.frame(method = method, render_seconds = elapsed,
                      pr_seconds = captured$pr_seconds,
+                     status_seconds = captured$status_seconds,
+                     quality_seconds = captured$quality_seconds,
+                     all_gh_calls = all_metrics$calls,
+                     all_gh_errors = all_metrics$errors,
                      gh_calls = metrics$calls %||% 0L,
                      gh_seconds = metrics$seconds %||% 0,
                      errors = metrics$errors %||% 0L,
@@ -84,11 +123,22 @@ measure <- function(method) {
 
 rows <- list()
 for (i in seq_len(pairs)) {
+  wait_for_budget()
   methods <- if (i %% 2L) c("rest", "graphql") else c("graphql", "rest")
   results <- setNames(lapply(methods, measure), methods)
   equal_prs <- identical(results$rest$prs, results$graphql$prs)
   equal_status <- identical(results$rest$status, results$graphql$status)
   equal_quality <- identical(results$rest$quality, results$graphql$quality)
+  for (name in c("status", "quality")) {
+    changed <- names(results$rest[[name]])[
+      !vapply(names(results$rest[[name]]), function(column) {
+        identical(results$rest[[name]][[column]], results$graphql[[name]][[column]])
+      }, logical(1))
+    ]
+    if (length(changed)) {
+      cat("Live non-PR data drift in", name, "columns:", paste(changed, collapse = ", "), "\n")
+    }
+  }
   pair <- do.call(rbind, lapply(results, `[[`, "row"))
   pair$pair <- i
   pair$equal_prs <- equal_prs
