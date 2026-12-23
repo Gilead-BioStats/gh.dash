@@ -102,7 +102,7 @@ test_that("review, test file and cached release asset requests use owner tokens"
   expect_length(calls, 6L)
 })
 
-test_that("rendering routes release prefetch and report sections by owner", {
+test_that("rendering routes release prefetch and all report sections by owner", {
   skip_if_not_installed("rmarkdown")
   skip_if_not(rmarkdown::pandoc_available())
   calls <- list()
@@ -122,7 +122,7 @@ test_that("rendering routes release prefetch and report sections by owner", {
       quiet = TRUE,
       envir = render_env,
       params = list(
-        token = "default-token",
+        token = list(default = "default-token", owners = c("gilead-rbqm" = "old-token")),
         ownerTokens = c("Gilead-RBQM" = "rbqm-token"),
         packageList = c("Gilead-RBQM/one", "other/two")
       )
@@ -146,7 +146,7 @@ test_that("rendering routes release prefetch and report sections by owner", {
   )
   expect_true(file.exists(file.path(output_dir, "package_status_report.html")))
   html <- readLines(file.path(output_dir, "package_status_report.html"), warn = FALSE)
-  expect_false(any(grepl("rbqm-token|default-token", html)))
+  expect_false(any(grepl("rbqm-token|default-token|old-token", html)))
   expect_true(length(calls) >= 16L)
   for (call in calls) {
     expected <- if (call[["owner"]] == "Gilead-RBQM") "rbqm-token" else "default-token"

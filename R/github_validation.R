@@ -45,7 +45,6 @@ repo_token <- function(token, owner) {
   if (!is.list(token)) {
     return(token)
   }
-
   owners <- token$owners
   if (is.character(owners) && length(owners) && !is.null(names(owners))) {
     index <- match(tolower(owner), tolower(names(owners)))
