@@ -113,13 +113,16 @@ test_that("rendering routes release prefetch and all report sections by owner", 
   output_dir <- tempfile()
   dir.create(output_dir)
   on.exit(unlink(output_dir, recursive = TRUE), add = TRUE)
+  render_env <- new.env(parent = globalenv())
+  render_env[["%||%"]] <- function(...) stop("template must not depend on %||%")
   with_mocked_bindings(
     rmarkdown::render(
       input = system.file("report", "package_status_report.Rmd", package = "gh.dash"),
       output_dir = output_dir,
       quiet = TRUE,
+      envir = render_env,
       params = list(
-        token = "default-token",
+        token = list(default = "default-token", owners = c("gilead-rbqm" = "old-token")),
         ownerTokens = c("Gilead-RBQM" = "rbqm-token"),
         packageList = c("Gilead-RBQM/one", "other/two")
       )
@@ -143,7 +146,7 @@ test_that("rendering routes release prefetch and all report sections by owner", 
   )
   expect_true(file.exists(file.path(output_dir, "package_status_report.html")))
   html <- readLines(file.path(output_dir, "package_status_report.html"), warn = FALSE)
-  expect_false(any(grepl("rbqm-token|default-token", html)))
+  expect_false(any(grepl("rbqm-token|default-token|old-token", html)))
   expect_true(length(calls) >= 16L)
   for (call in calls) {
     expected <- if (call[["owner"]] == "Gilead-RBQM") "rbqm-token" else "default-token"

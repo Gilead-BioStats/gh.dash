@@ -8,7 +8,8 @@ summarize_github_repos(
   repos,
   token = NULL,
   qualification_registry = NULL,
-  releases_cache = NULL
+  releases_cache = NULL,
+  metadata_cache = NULL
 )
 }
 \arguments{
@@ -26,6 +27,10 @@ with columns \code{org}, \code{repo}, \code{version}, \code{release.url}, \code{
 \item{releases_cache}{Optional named list of pre-fetched releases, keyed by
 \code{"owner/repo"}. When an entry is present for a repo, the internal
 \code{fetch_releases()} call is skipped.}
+
+\item{metadata_cache}{Optional environment for sharing successful repository
+metadata lookups within a report. Entries contain the explicit token and
+must not be persisted or shared. Automatic credentials are not cached.}
 }
 \value{
 A data frame with columns \code{repo}, \code{latest_release}, \code{upcoming_milestones},

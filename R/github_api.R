@@ -116,6 +116,26 @@ fetch_repo_metadata <- function(owner, repo, token) {
   )
 }
 
+fetch_repo_metadata_cached <- function(owner, repo, token, cache = NULL) {
+  if (is.null(cache) || !is.character(token) || length(token) != 1L ||
+      is.na(token) || !nzchar(token)) {
+    return(fetch_repo_metadata(owner, repo, token))
+  }
+  key <- paste(owner, repo, sep = "/")
+  if (exists(key, envir = cache, inherits = FALSE)) {
+    entry <- get(key, envir = cache, inherits = FALSE)
+    if (identical(entry$token, token)) {
+      return(entry$metadata)
+    }
+  }
+
+  metadata <- fetch_repo_metadata(owner, repo, token)
+  if (!is.null(metadata)) {
+    assign(key, list(token = token, metadata = metadata), envir = cache)
+  }
+  metadata
+}
+
 #' Fetch branch comparison from GitHub API
 #'
 #' Internal function to compare two branches in a GitHub repository.
@@ -158,7 +178,7 @@ fetch_pull_requests_since <- function(owner, repo, token, since_date) {
 
   repeat {
     page_items <- safe_gh(
-      gh::gh,
+      pr_activity_request,
       "GET /repos/{owner}/{repo}/pulls",
       owner = owner,
       repo = repo,
@@ -210,7 +230,7 @@ fetch_pull_request_reviews <- function(owner, repo, pull_number, token) {
 
   repeat {
     page_items <- safe_gh(
-      gh::gh,
+      pr_activity_request,
       "GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews",
       owner = owner,
       repo = repo,

@@ -46,9 +46,11 @@ repo_token <- function(token, owner) {
     return(token)
   }
   owners <- token$owners
-  index <- match(tolower(owner), tolower(names(owners)))
-  if (!is.na(index) && nzchar(owners[[index]])) {
-    return(owners[[index]])
+  if (is.character(owners) && length(owners) && !is.null(names(owners))) {
+    index <- match(tolower(owner), tolower(names(owners)))
+    if (!is.na(index) && !is.na(owners[[index]]) && nzchar(owners[[index]])) {
+      return(owners[[index]])
+    }
   }
   token$default
 }

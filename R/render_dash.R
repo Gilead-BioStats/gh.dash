@@ -18,6 +18,8 @@
 #'   tab in the vector becomes the initially-active tab. Defaults to all three
 #'   tabs. If `"quality"` is included, the Quality API calls are performed;
 #'   otherwise they are skipped.
+#' @param pr_review_method PR review retrieval method: `"rest"` (default) or
+#'   `"graphql"` batching, which bypasses the disk review cache.
 #'
 #' @return The path to the rendered HTML report (invisibly).
 #' @export
@@ -30,7 +32,8 @@ render_dash <- function(
   qualification_registry_url = NULL,
   pr_activity_days = 365,
   clean = TRUE,
-  tabs = c("repo-status", "pr-activity", "quality")
+  tabs = c("repo-status", "pr-activity", "quality"),
+  pr_review_method = c("rest", "graphql")
 ) {
   if (!requireNamespace("rmarkdown", quietly = TRUE)) {
     stop("Package 'rmarkdown' is required to render the report.", call. = FALSE)
@@ -44,6 +47,7 @@ render_dash <- function(
   packages <- trimws(packages)
   packages <- packages[nzchar(packages)]
   pr_activity_days <- validate_lookback_days(pr_activity_days)
+  pr_review_method <- match.arg(pr_review_method)
 
   valid_tabs <- c("repo-status", "pr-activity", "quality")
   tabs <- as.character(tabs)
@@ -77,7 +81,8 @@ render_dash <- function(
       packageList = packages,
       qualification_registry_url = qualification_registry_url,
       pr_activity_days = pr_activity_days,
-      tabs = tabs
+      tabs = tabs,
+      pr_review_method = pr_review_method
     ),
     clean = clean
   )

@@ -10,6 +10,7 @@ on:
       - main
       - dev
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   schedule:
     - cron: '0 5 * * *'
   workflow_dispatch:
@@ -66,7 +67,7 @@ jobs:
 
 
   build-pr:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
     concurrency:
       group: gh-pages-pr-${{ github.event.pull_request.number }}-${{ github.repository }}
       cancel-in-progress: true

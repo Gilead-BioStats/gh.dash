@@ -11,6 +11,7 @@ params:
   repo: "gh.dash"
   qualification_registry_url: NULL
   pr_activity_days: 365
+  pr_review_method: "rest"
   tabs: !r c("repo-status", "pr-activity", "quality")
 ---
 
@@ -23,13 +24,16 @@ library(gh.dash)
 repo_tokens <- if (is.list(params$token)) {
   params$token
 } else {
-  list(default = params$token, owners = NULL)
-}
-if (length(params$ownerTokens)) {
-  keep <- !tolower(names(repo_tokens$owners)) %in% tolower(names(params$ownerTokens))
-  repo_tokens$owners <- c(params$ownerTokens, repo_tokens$owners[keep])
+  list(default = params$token)
 }
 github_token <- repo_tokens$default
+owner_tokens <- if (is.null(repo_tokens$owners)) character(0) else repo_tokens$owners
+extra_owner_tokens <- unlist(params$ownerTokens, use.names = TRUE)
+if (length(extra_owner_tokens)) {
+  keep <- !tolower(names(owner_tokens)) %in% tolower(names(extra_owner_tokens))
+  owner_tokens <- c(extra_owner_tokens, owner_tokens[keep])
+}
+if (length(owner_tokens)) repo_tokens$owners <- owner_tokens
 qualification_registry_url <- params$qualification_registry_url
 qualification_registry <- NULL
 pr_activity_days <- gh.dash:::validate_lookback_days(params$pr_activity_days)
@@ -49,10 +53,19 @@ repos <- if (is.null(params$packageList)) {
 
 tabs <- as.character(unlist(params$tabs, use.names = FALSE))
 
+timed_phase <- function(label, expr) {
+  started <- proc.time()[["elapsed"]]
+  on.exit(cat(sprintf("Report phase %s: %.3f seconds\n",
+                      label, proc.time()[["elapsed"]] - started), file = stderr()))
+  force(expr)
+}
+
+metadata_cache <- new.env(parent = emptyenv())
+
 # Pre-fetch releases once for all repos when at least one releases-dependent
 # tab is active. Both repo-status and quality pipelines consume releases; this
 # cache is passed to each, avoiding duplicate fetch_releases() API calls.
-releases_cache <- if (
+releases_cache <- timed_phase("release prefetch", if (
   length(repos) > 0L &&
     any(c("repo-status", "quality") %in% tabs)
 ) {
@@ -60,14 +73,16 @@ releases_cache <- if (
   unique_repos <- unique(repos)
   rl <- lapply(unique_repos, function(r) {
     parts <- gh.dash:::split_repo_slug(r)
-    gh.dash:::fetch_releases(parts$owner, parts$repo, gh.dash:::repo_token(repo_tokens, parts$owner))
+    gh.dash:::fetch_releases(
+      parts$owner, parts$repo, gh.dash:::repo_token(repo_tokens, parts$owner)
+    )
   })
   setNames(rl, unique_repos)
 } else {
   NULL
-}
+})
 
-status <- if (length(repos) == 0L || !"repo-status" %in% tabs) {
+status <- timed_phase("repository status", if (length(repos) == 0L || !"repo-status" %in% tabs) {
   data.frame(
     repo = character(0),
     latest_release = character(0),
@@ -83,11 +98,12 @@ status <- if (length(repos) == 0L || !"repo-status" %in% tabs) {
     repos,
     token = repo_tokens,
     qualification_registry = qualification_registry,
-    releases_cache = releases_cache
+    releases_cache = releases_cache,
+    metadata_cache = metadata_cache
   )
-}
+})
 
-pr_activity <- if (length(repos) == 0L || !"pr-activity" %in% tabs) {
+pr_activity <- timed_phase("PR activity", if (length(repos) == 0L || !"pr-activity" %in% tabs) {
   empty <- data.frame(
     user = character(0),
     prs_opened = integer(0),
@@ -104,11 +120,12 @@ pr_activity <- if (length(repos) == 0L || !"pr-activity" %in% tabs) {
   summarize_pr_activity_by_user(
     repos,
     token = repo_tokens,
-    days = pr_activity_days
+    days = pr_activity_days,
+    review_method = params$pr_review_method
   )
-}
+})
 
-quality <- if (!"quality" %in% tabs || length(repos) == 0L) {
+quality <- timed_phase("quality", if (!"quality" %in% tabs || length(repos) == 0L) {
   data.frame(
     repo = character(0),
     test_count = integer(0),
@@ -119,9 +136,10 @@ quality <- if (!"quality" %in% tabs || length(repos) == 0L) {
   gh.dash:::summarize_repo_quality(
     repos,
     token = repo_tokens,
-    releases_cache = releases_cache
+    releases_cache = releases_cache,
+    metadata_cache = metadata_cache
   )
-}
+})
 ```
 
 ```{r report_styles, echo = FALSE, results = 'asis'}

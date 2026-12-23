@@ -35,6 +35,11 @@ on:
         required: false
         type: string
         default: ""
+      pr-review-method:
+        description: Review retrieval method (rest or graphql batching)
+        required: false
+        type: string
+        default: "rest"
       qual-repo:
         description: Qualification registry repository (e.g., org/repo)
         required: false
@@ -183,6 +188,7 @@ jobs:
         env:
           GH_DASH_OWNER: ${{ inputs.owner-repos-token-owner }}
           GH_DASH_OWNER_TOKEN: ${{ secrets.OWNER_REPOS_TOKEN }}
+          GH_DASH_PR_REVIEW_METHOD: ${{ inputs.pr-review-method }}
         run: |
           owner <- Sys.getenv("GH_DASH_OWNER")
           owner_token <- Sys.getenv("GH_DASH_OWNER_TOKEN")
@@ -222,7 +228,8 @@ jobs:
             title = "${{ inputs.title }}",
             repo = "${{ github.repository }}",
             packageList = repos,
-            qualification_registry_url = Sys.getenv("GH_DASH_QUAL_REGISTRY_URL", unset = "")
+            qualification_registry_url = Sys.getenv("GH_DASH_QUAL_REGISTRY_URL", unset = ""),
+            pr_review_method = Sys.getenv("GH_DASH_PR_REVIEW_METHOD")
           )
           if (nzchar(owner)) report_params$ownerTokens <- setNames(owner_token, owner)
           rmarkdown::render(
