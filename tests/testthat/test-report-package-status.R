@@ -1,5 +1,47 @@
 # -- render_dash tabs parameter ------------------------------------------------
 
+test_that("PR activity search links OR multiple repositories", {
+  pending_url <- gh.dash:::build_pr_activity_search_url(
+    "alice", "2026-01-01", "review-requested",
+    c("org/one", "org/two", "org/one")
+  )
+  active_url <- gh.dash:::build_pr_activity_search_url(
+    "alice", "2026-01-01", "author",
+    c("org/one", "org/two")
+  )
+
+  expect_match(
+    pending_url,
+    "review-requested:alice\\+updated:>=2026-01-01\\+\\(repo:org/one\\+OR\\+repo:org/two\\)$"
+  )
+  expect_match(
+    active_url,
+    "author:alice\\+created:>=2026-01-01\\+\\(repo:org/one\\+OR\\+repo:org/two\\)$"
+  )
+  expect_no_match(pending_url, "\\+repo:org/one\\+repo:org/two")
+})
+
+test_that("PR activity search links handle empty, single, and oversized repo filters", {
+  base_url <- "https://github.com/pulls?q=is:open+is:pr+author:alice+created:>=2026-01-01"
+
+  expect_identical(
+    gh.dash:::build_pr_activity_search_url("alice", "2026-01-01", "author"),
+    base_url
+  )
+  expect_identical(
+    gh.dash:::build_pr_activity_search_url(
+      "alice", "2026-01-01", "author", "org/one"
+    ),
+    paste0(base_url, "+repo:org/one")
+  )
+  expect_identical(
+    gh.dash:::build_pr_activity_search_url(
+      "alice", "2026-01-01", "author", c("org/one", "org/two"), max_length = 1L
+    ),
+    base_url
+  )
+})
+
 test_that("render_dash errors on invalid tab names", {
   skip_if_not_installed("rmarkdown")
   expect_error(

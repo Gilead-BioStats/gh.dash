@@ -1,5 +1,9 @@
 # gh.dash v1.1.0
 
+## Bug fixes
+
+- Fixed PR Activity links across multiple repositories to group repository filters with `OR` instead of requiring every repository to match.
+
 ## Overview
 
 This release adds a new Quality tab, improves repository summary reporting, and updates the reusable workflow authentication model to support GitHub App tokens.
