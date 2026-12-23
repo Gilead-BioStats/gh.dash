@@ -192,6 +192,28 @@ test_that("open milestones are requested in earliest due-date order", {
   expect_equal(query$state, "open")
   expect_equal(query$sort, "due_on")
   expect_equal(query$direction, "asc")
+  expect_equal(query$per_page, 100L)
+})
+
+test_that("report sorting handles real clicks without changing milestone cells or totals", {
+  node <- Sys.which("node")
+  skip_if(!nzchar(node), "Node.js is needed to exercise the report's interactive sorter")
+
+  report_path <- system.file("report", "package_status_report.Rmd", package = "gh.dash")
+  report_lines <- readLines(report_path, warn = FALSE)
+  start <- grep("^column_settings_js <- c\\($", report_lines)[[1L]]
+  end <- start + which(trimws(report_lines[(start + 1L):length(report_lines)]) == ")")[[1L]]
+  sorter <- eval(parse(text = paste(report_lines[start:end], collapse = "\n")))
+  output <- suppressWarnings(system2(
+    node,
+    test_path("sort-status-table-interaction.js"),
+    stdout = TRUE,
+    stderr = TRUE,
+    input = sorter
+  ))
+
+  expect_null(attr(output, "status"))
+  expect_true(any(grepl("all seven columns", output, fixed = TRUE)))
 })
 
 test_that("derive_latest_release skips drafts and prereleases", {
