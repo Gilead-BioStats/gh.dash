@@ -113,11 +113,14 @@ test_that("rendering routes release prefetch and report sections by owner", {
   output_dir <- tempfile()
   dir.create(output_dir)
   on.exit(unlink(output_dir, recursive = TRUE), add = TRUE)
+  render_env <- new.env(parent = globalenv())
+  render_env[["%||%"]] <- function(...) stop("template must not depend on %||%")
   with_mocked_bindings(
     rmarkdown::render(
       input = system.file("report", "package_status_report.Rmd", package = "gh.dash"),
       output_dir = output_dir,
       quiet = TRUE,
+      envir = render_env,
       params = list(
         token = "default-token",
         ownerTokens = c("Gilead-RBQM" = "rbqm-token"),

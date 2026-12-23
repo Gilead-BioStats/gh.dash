@@ -17,23 +17,7 @@ summarize_prs <- gh.dash::summarize_pr_activity_by_user
 summarize_status <- gh.dash::summarize_github_repos
 summarize_quality <- gh.dash:::summarize_repo_quality
 request <- gh::gh
-
-checked_request <- function(request, metrics) {
-  function(...) {
-    metrics$calls <- metrics$calls + 1L
-    tryCatch(request(...), error = function(err) {
-      expected_missing <- inherits(err, "http_error_404") ||
-        (inherits(err, c("gh_error", "github_error")) && gh.dash:::has_status_code(err, 404))
-      if (expected_missing) {
-        metrics$not_found <- metrics$not_found + 1L
-        stop(err)
-      }
-      metrics$errors <- metrics$errors + 1L
-      # Preserve expected missing resources, but never accept rate/permission failures.
-      stop("Benchmark API request failed; incomplete report discarded.", call. = FALSE)
-    })
-  }
-}
+source("tools/benchmark-request-guard.R", local = TRUE)
 
 wait_for_budget <- function() {
   for (attempt in seq_len(6L)) {
@@ -52,10 +36,7 @@ wait_for_budget <- function() {
 
 wait_for_budget()
 snapshot_started <- proc.time()[["elapsed"]]
-frozen_pulls <- setNames(lapply(repos, function(slug) {
-  parts <- gh.dash:::split_repo_slug(slug)
-  fetch_pulls(parts$owner, parts$repo, token, Sys.Date() - 365L)
-}), repos)
+frozen_pulls <- guarded_pull_snapshot(repos, token, fetch_pulls, request)
 cat(sprintf("Snapshot: %d repositories, %d PRs, %.3f seconds\n",
             length(repos), sum(lengths(frozen_pulls)),
             proc.time()[["elapsed"]] - snapshot_started))

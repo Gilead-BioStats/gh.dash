@@ -27,7 +27,7 @@ repo_tokens <- if (is.list(params$token)) {
   list(default = params$token)
 }
 github_token <- repo_tokens$default
-owner_tokens <- repo_tokens$owners %||% character(0)
+owner_tokens <- if (is.null(repo_tokens$owners)) character(0) else repo_tokens$owners
 extra_owner_tokens <- unlist(params$ownerTokens, use.names = TRUE)
 if (length(extra_owner_tokens)) {
   owner_tokens[names(extra_owner_tokens)] <- extra_owner_tokens
