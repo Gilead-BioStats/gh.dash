@@ -18,6 +18,23 @@ summarize_status <- gh.dash::summarize_github_repos
 summarize_quality <- gh.dash:::summarize_repo_quality
 request <- gh::gh
 
+checked_request <- function(request, metrics) {
+  function(...) {
+    metrics$calls <- metrics$calls + 1L
+    tryCatch(request(...), error = function(err) {
+      expected_missing <- inherits(err, "http_error_404") ||
+        (inherits(err, c("gh_error", "github_error")) && gh.dash:::has_status_code(err, 404))
+      if (expected_missing) {
+        metrics$not_found <- metrics$not_found + 1L
+        stop(err)
+      }
+      metrics$errors <- metrics$errors + 1L
+      # Preserve expected missing resources, but never accept rate/permission failures.
+      stop("Benchmark API request failed; incomplete report discarded.", call. = FALSE)
+    })
+  }
+}
+
 wait_for_budget <- function() {
   for (attempt in seq_len(6L)) {
     core <- request("GET /rate_limit", .token = token)$resources$core
@@ -49,19 +66,12 @@ cat("gh", as.character(utils::packageVersion("gh")),
 measure <- function(method) {
   metrics <- new.env(parent = emptyenv())
   all_metrics <- new.env(parent = emptyenv())
-  all_metrics$calls <- all_metrics$errors <- 0L
+  all_metrics$calls <- all_metrics$errors <- all_metrics$not_found <- 0L
   old <- options(gh.dash.pr_metrics = metrics)
   on.exit(options(old))
   captured <- new.env(parent = emptyenv())
   testthat::local_mocked_bindings(
-    gh = function(...) {
-      all_metrics$calls <- all_metrics$calls + 1L
-      tryCatch(request(...), error = function(err) {
-        all_metrics$errors <- all_metrics$errors + 1L
-        # Do not let safe_gh turn a failed request into a plausible empty table.
-        stop("Benchmark API request failed; incomplete report discarded.", call. = FALSE)
-      })
-    },
+    gh = checked_request(request, all_metrics),
     .package = "gh"
   )
   testthat::local_mocked_bindings(
@@ -112,6 +122,7 @@ measure <- function(method) {
                      quality_seconds = captured$quality_seconds,
                      all_gh_calls = all_metrics$calls,
                      all_gh_errors = all_metrics$errors,
+                     expected_404s = all_metrics$not_found,
                      gh_calls = metrics$calls %||% 0L,
                      gh_seconds = metrics$seconds %||% 0,
                      errors = metrics$errors %||% 0L,
