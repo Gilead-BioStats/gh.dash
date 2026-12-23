@@ -17,6 +17,15 @@ pr_activity_request <- function(...) {
     }
     stop(err)
   })
+  args <- list(...)
+  if (is.environment(metrics) && length(args) &&
+      identical(args[[1]], "POST /graphql") && length(result$errors)) {
+    metrics$errors <- (metrics$errors %||% 0L) + 1L
+    error_text <- paste(unlist(result$errors, use.names = FALSE), collapse = " ")
+    if (grepl("rate.?limit", error_text, ignore.case = TRUE)) {
+      metrics$rate_limits <- (metrics$rate_limits %||% 0L) + 1L
+    }
+  }
   if (is.environment(metrics) && !is.null(result$data$rateLimit$cost)) {
     metrics$graphql_cost <- (metrics$graphql_cost %||% 0L) + result$data$rateLimit$cost
   }

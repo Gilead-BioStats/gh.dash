@@ -139,6 +139,28 @@ test_that("PR metrics count requests and errors without changing responses", {
   expect_equal(metrics$rate_limits, 1L)
 })
 
+test_that("PR metrics count GraphQL error payloads once per failed response", {
+  metrics <- new.env(parent = emptyenv())
+  old <- options(gh.dash.pr_metrics = metrics)
+  on.exit(options(old))
+  response <- list(data = list(), errors = list(
+    list(message = "denied"), list(type = "RATE_LIMITED")
+  ))
+  local_mocked_bindings(gh = function(...) response, .package = "gh")
+  expect_identical(gh.dash:::pr_activity_request("POST /graphql"), response)
+  expect_equal(metrics$calls, 1L)
+  expect_equal(metrics$errors, 1L)
+  expect_equal(metrics$rate_limits, 1L)
+
+  response$errors <- list(list(message = "permission denied"))
+  expect_identical(gh.dash:::pr_activity_request("POST /graphql"), response)
+  expect_equal(metrics$errors, 2L)
+  expect_equal(metrics$rate_limits, 1L)
+  expect_error(gh.dash:::fetch_pull_request_reviews_batch(list(list(node_id = "one")), "fixture"),
+               "partial results")
+  expect_equal(metrics$errors, 3L)
+})
+
 test_that("render_dash passes the requested review method and rejects invalid methods", {
   skip_if_not_installed("rmarkdown")
   captured <- NULL
