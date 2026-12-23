@@ -154,7 +154,7 @@ test_that("rendering routes release prefetch and all report sections by owner", 
   }
 })
 
-test_that("hosted gh.dash report links to its publishing workflow", {
+test_that("hosted gh.dash report links to its publishing and Pages workflows", {
   skip_if_not_installed("rmarkdown")
   skip_if_not(rmarkdown::pandoc_available())
   output_dir <- tempfile()
@@ -171,11 +171,16 @@ test_that("hosted gh.dash report links to its publishing workflow", {
     )
     paste(readLines(path, warn = FALSE), collapse = "\n")
   }
-  link <- 'href="https://github.com/Gilead-BioStats/gh.dash/actions/workflows/render-package-status-report.yaml"'
+  report_link <- 'href="https://github.com/Gilead-BioStats/gh.dash/actions/workflows/render-package-status-report.yaml"'
+  pages_link <- 'href="https://github.com/Gilead-BioStats/gh.dash/actions/workflows/pages/pages-build-deployment"'
   hosted <- render_for_repo("Gilead-BioStats/gh.dash")
-  expect_match(hosted, link, fixed = TRUE)
-  expect_match(hosted, "View report publishing workflow runs", fixed = TRUE)
-  expect_false(grepl(link, render_for_repo("other/dashboard"), fixed = TRUE))
+  expect_match(hosted, report_link, fixed = TRUE)
+  expect_match(hosted, "Report rendering workflow runs", fixed = TRUE)
+  expect_match(hosted, pages_link, fixed = TRUE)
+  expect_match(hosted, "GitHub Pages build and deployment runs", fixed = TRUE)
+  other <- render_for_repo("other/dashboard")
+  expect_false(grepl(report_link, other, fixed = TRUE))
+  expect_false(grepl(pages_link, other, fixed = TRUE))
 })
 
 test_that("render_dash accepts owner tokens and uses the default for the registry", {

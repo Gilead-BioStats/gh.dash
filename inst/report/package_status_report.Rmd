@@ -22,7 +22,12 @@ if (identical(tolower(params$repo), "gilead-biostats/gh.dash")) {
   htmltools::tags$p(
     htmltools::tags$a(
       href = "https://github.com/Gilead-BioStats/gh.dash/actions/workflows/render-package-status-report.yaml",
-      "View report publishing workflow runs"
+      "Report rendering workflow runs"
+    ),
+    " | ",
+    htmltools::tags$a(
+      href = "https://github.com/Gilead-BioStats/gh.dash/actions/workflows/pages/pages-build-deployment",
+      "GitHub Pages build and deployment runs"
     )
   )
 }
