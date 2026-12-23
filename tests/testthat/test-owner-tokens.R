@@ -154,6 +154,30 @@ test_that("rendering routes release prefetch and all report sections by owner", 
   }
 })
 
+test_that("hosted gh.dash report links to its publishing workflow", {
+  skip_if_not_installed("rmarkdown")
+  skip_if_not(rmarkdown::pandoc_available())
+  output_dir <- tempfile()
+  dir.create(output_dir)
+  on.exit(unlink(output_dir, recursive = TRUE), add = TRUE)
+
+  render_for_repo <- function(repo) {
+    path <- rmarkdown::render(
+      input = system.file("report", "package_status_report.Rmd", package = "gh.dash"),
+      output_dir = output_dir,
+      quiet = TRUE,
+      envir = new.env(parent = globalenv()),
+      params = list(repo = repo, packageList = character(0))
+    )
+    paste(readLines(path, warn = FALSE), collapse = "\n")
+  }
+  link <- 'href="https://github.com/Gilead-BioStats/gh.dash/actions/workflows/render-package-status-report.yaml"'
+  hosted <- render_for_repo("Gilead-BioStats/gh.dash")
+  expect_match(hosted, link, fixed = TRUE)
+  expect_match(hosted, "View report publishing workflow runs", fixed = TRUE)
+  expect_false(grepl(link, render_for_repo("other/dashboard"), fixed = TRUE))
+})
+
 test_that("render_dash accepts owner tokens and uses the default for the registry", {
   skip_if_not_installed("rmarkdown")
   skip_if_not(rmarkdown::pandoc_available())

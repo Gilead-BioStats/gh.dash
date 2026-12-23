@@ -17,6 +17,17 @@ params:
 
 This report summarizes the current release and milestone status for a selection of `r params$title` packages hosted on GitHub.
 
+```{r publishing_workflow_link, echo=FALSE, results='asis'}
+if (identical(tolower(params$repo), "gilead-biostats/gh.dash")) {
+  htmltools::tags$p(
+    htmltools::tags$a(
+      href = "https://github.com/Gilead-BioStats/gh.dash/actions/workflows/render-package-status-report.yaml",
+      "View report publishing workflow runs"
+    )
+  )
+}
+```
+
 ```{r setup, message=FALSE, echo=FALSE}
 library(gh.dash)
 
