@@ -10,6 +10,7 @@ params:
   repo: "gh.dash"
   qualification_registry_url: NULL
   pr_activity_days: 365
+  pr_review_method: "rest"
   tabs: !r c("repo-status", "pr-activity", "quality")
 ---
 
@@ -104,7 +105,8 @@ pr_activity <- timed_phase("PR activity", if (length(repos) == 0L || !"pr-activi
   summarize_pr_activity_by_user(
     repos,
     token = github_token,
-    days = pr_activity_days
+    days = pr_activity_days,
+    review_method = params$pr_review_method
   )
 })
 

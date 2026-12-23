@@ -13,7 +13,8 @@ render_dash(
   qualification_registry_url = NULL,
   pr_activity_days = 365,
   clean = TRUE,
-  tabs = c("repo-status", "pr-activity", "quality")
+  tabs = c("repo-status", "pr-activity", "quality"),
+  pr_review_method = c("rest", "graphql")
 )
 }
 \arguments{
@@ -38,6 +39,9 @@ Valid values are \code{"repo-status"}, \code{"pr-activity"}, and \code{"quality"
 tab in the vector becomes the initially-active tab. Defaults to all three
 tabs. If \code{"quality"} is included, the Quality API calls are performed;
 otherwise they are skipped.}
+
+\item{pr_review_method}{PR review retrieval method: \code{"rest"} (default) or
+experimental \code{"graphql"} batching, which bypasses the disk review cache.}
 }
 \value{
 The path to the rendered HTML report (invisibly).

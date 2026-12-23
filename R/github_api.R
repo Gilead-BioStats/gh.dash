@@ -178,7 +178,7 @@ fetch_pull_requests_since <- function(owner, repo, token, since_date) {
 
   repeat {
     page_items <- safe_gh(
-      gh::gh,
+      pr_activity_request,
       "GET /repos/{owner}/{repo}/pulls",
       owner = owner,
       repo = repo,
@@ -230,7 +230,7 @@ fetch_pull_request_reviews <- function(owner, repo, pull_number, token) {
 
   repeat {
     page_items <- safe_gh(
-      gh::gh,
+      pr_activity_request,
       "GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews",
       owner = owner,
       repo = repo,
