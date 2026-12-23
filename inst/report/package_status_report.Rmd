@@ -11,6 +11,7 @@ params:
   qualification_registry_url: NULL
   pr_activity_days: 365
   pr_review_method: "rest"
+  ownerTokens: NULL
   tabs: !r c("repo-status", "pr-activity", "quality")
 ---
 
@@ -20,7 +21,18 @@ This report summarizes the current release and milestone status for a selection 
 library(gh.dash)
 
 # Use token from params, fallback to automatic discovery
-github_token <- params$token
+repo_tokens <- if (is.list(params$token)) {
+  params$token
+} else {
+  list(default = params$token)
+}
+github_token <- repo_tokens$default
+owner_tokens <- repo_tokens$owners %||% character(0)
+extra_owner_tokens <- unlist(params$ownerTokens, use.names = TRUE)
+if (length(extra_owner_tokens)) {
+  owner_tokens[names(extra_owner_tokens)] <- extra_owner_tokens
+}
+if (length(owner_tokens)) repo_tokens$owners <- owner_tokens
 qualification_registry_url <- params$qualification_registry_url
 qualification_registry <- NULL
 pr_activity_days <- gh.dash:::validate_lookback_days(params$pr_activity_days)
@@ -60,7 +72,9 @@ releases_cache <- timed_phase("release prefetch", if (
   unique_repos <- unique(repos)
   rl <- lapply(unique_repos, function(r) {
     parts <- gh.dash:::split_repo_slug(r)
-    gh.dash:::fetch_releases(parts$owner, parts$repo, github_token)
+    gh.dash:::fetch_releases(
+      parts$owner, parts$repo, gh.dash:::repo_token(repo_tokens, parts$owner)
+    )
   })
   setNames(rl, unique_repos)
 } else {
@@ -81,7 +95,7 @@ status <- timed_phase("repository status", if (length(repos) == 0L || !"repo-sta
 } else {
   summarize_github_repos(
     repos,
-    token = github_token,
+    token = repo_tokens,
     qualification_registry = qualification_registry,
     releases_cache = releases_cache,
     metadata_cache = metadata_cache
@@ -104,7 +118,7 @@ pr_activity <- timed_phase("PR activity", if (length(repos) == 0L || !"pr-activi
 } else {
   summarize_pr_activity_by_user(
     repos,
-    token = github_token,
+    token = repo_tokens,
     days = pr_activity_days,
     review_method = params$pr_review_method
   )
@@ -120,7 +134,7 @@ quality <- timed_phase("quality", if (!"quality" %in% tabs || length(repos) == 0
 } else {
   gh.dash:::summarize_repo_quality(
     repos,
-    token = github_token,
+    token = repo_tokens,
     releases_cache = releases_cache,
     metadata_cache = metadata_cache
   )

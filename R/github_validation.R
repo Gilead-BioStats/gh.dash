@@ -41,6 +41,21 @@ split_repo_slug <- function(owner_repo) {
   list(owner = pieces[[1]], repo = pieces[[2]])
 }
 
+repo_token <- function(token, owner) {
+  if (!is.list(token)) {
+    return(token)
+  }
+
+  owners <- token$owners
+  if (is.character(owners) && length(owners) && !is.null(names(owners))) {
+    index <- match(tolower(owner), tolower(names(owners)))
+    if (!is.na(index) && !is.na(owners[[index]]) && nzchar(owners[[index]])) {
+      return(owners[[index]])
+    }
+  }
+  token$default
+}
+
 #' Validate lookback days value
 #'
 #' Internal function to validate a lookback window (in days) used for
