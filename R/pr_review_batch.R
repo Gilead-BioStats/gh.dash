@@ -63,10 +63,14 @@ fetch_pull_request_reviews_batch <- function(pulls, token, batch_size = 20L) {
     for (j in seq_along(batch)) {
       i <- batch[[j]]
       reviews <- result$data[[paste0("p", j)]]$reviews
-      if (is.null(reviews) || is.null(reviews$pageInfo$hasNextPage) ||
+      if (is.null(reviews) || !is.list(reviews$nodes) ||
+          is.null(reviews$pageInfo$hasNextPage) ||
           !is.logical(reviews$pageInfo$hasNextPage) ||
           length(reviews$pageInfo$hasNextPage) != 1L ||
-          is.na(reviews$pageInfo$hasNextPage) || any(vapply(reviews$nodes, is.null, logical(1)))) {
+          is.na(reviews$pageInfo$hasNextPage) || any(vapply(reviews$nodes, function(review) {
+            !is.list(review) ||
+              !all(c("author", "submittedAt", "state") %in% names(review))
+          }, logical(1)))) {
         stop("GraphQL review batch returned unavailable or incomplete data.", call. = FALSE)
       }
       collected[[i]] <- c(collected[[i]], lapply(reviews$nodes, function(review) {

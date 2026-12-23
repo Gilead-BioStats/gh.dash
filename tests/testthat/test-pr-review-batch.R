@@ -47,6 +47,7 @@ test_that("GraphQL rejects partial, unavailable and stalled responses without ca
   responses <- list(
     list(data = list(p1 = review_page()), errors = list(list(message = "denied"))),
     list(data = list(p1 = NULL)),
+    list(data = list(p1 = list(reviews = list(pageInfo = list(hasNextPage = FALSE))))),
     list(data = list(p1 = review_page(more = TRUE))),
     list(data = list(p1 = review_page(more = TRUE, cursor = "same")))
   )
@@ -136,4 +137,19 @@ test_that("PR metrics count requests and errors without changing responses", {
   expect_equal(metrics$calls, 2L)
   expect_equal(metrics$errors, 1L)
   expect_equal(metrics$rate_limits, 1L)
+})
+
+test_that("render_dash passes the requested review method and rejects invalid methods", {
+  skip_if_not_installed("rmarkdown")
+  captured <- NULL
+  local_mocked_bindings(
+    render = function(..., params) {
+      captured <<- params
+      invisible(NULL)
+    },
+    .package = "rmarkdown"
+  )
+  render_dash("org/repo", output_dir = tempdir(), pr_review_method = "graphql")
+  expect_identical(captured$pr_review_method, "graphql")
+  expect_error(render_dash("org/repo", pr_review_method = "invalid"), "arg")
 })

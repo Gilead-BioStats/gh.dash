@@ -22,6 +22,11 @@ on:
         required: false
         type: string
         default: ""
+      pr-review-method:
+        description: Review retrieval method (rest or experimental graphql batching)
+        required: false
+        type: string
+        default: "rest"
       qual-repo:
         description: Qualification registry repository (e.g., org/repo)
         required: false
@@ -162,6 +167,8 @@ jobs:
 
       - name: Render package status report
         shell: Rscript {0}
+        env:
+          GH_DASH_PR_REVIEW_METHOD: ${{ inputs.pr-review-method }}
         run: |
           output_subdir <- "${{ inputs.output-subdir }}"
           output_dir <- if (nzchar(output_subdir)) {
@@ -175,6 +182,7 @@ jobs:
             output_dir = output_dir,
             output_file = "index.html",
             params = list(
+              pr_review_method = Sys.getenv("GH_DASH_PR_REVIEW_METHOD"),
               token = Sys.getenv("GITHUB_PAT"),
               title = "${{ inputs.title }}",
               repo = "${{ github.repository }}",
