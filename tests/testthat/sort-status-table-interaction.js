@@ -1,6 +1,6 @@
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const vm = require("node:vm");
+const assert = require("assert").strict;
+const fs = require("fs");
+const vm = require("vm");
 
 const script = fs.readFileSync(0, "utf8")
   .replace(/^<script>\s*/, "")

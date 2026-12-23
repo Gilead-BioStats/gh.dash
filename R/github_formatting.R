@@ -252,8 +252,13 @@ milestone_completion_sort_value <- function(milestones) {
     logical(1)
   ))[[1L]]
   milestone <- milestones[[earliest]]
-  open_count <- sanitize_issue_count(milestone$open_issues)
-  closed_count <- sanitize_issue_count(milestone$closed_issues)
+  open_count <- status_numeric_sort_value(milestone$open_issues)
+  closed_count <- status_numeric_sort_value(milestone$closed_issues)
+  if (!nzchar(open_count) || !nzchar(closed_count)) {
+    return("")
+  }
+  open_count <- as.numeric(open_count)
+  closed_count <- as.numeric(closed_count)
   total <- open_count + closed_count
   if (!is.finite(total) || total <= 0) {
     return("")
@@ -590,7 +595,7 @@ format_ytd_releases <- function(owner, repo, releases) {
   as.character(htmltools::tags$a(
     href = url,
     title = tooltip,
-    `data-sort-value` = as.character(count_365),
+    `data-sort-value` = if (is.null(releases)) "" else as.character(count_365),
     as.character(count_365)
   ))
 }

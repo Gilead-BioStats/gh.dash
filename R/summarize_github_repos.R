@@ -53,7 +53,7 @@ summarize_github_repos <- function(
     } else {
       metadata <- fetch_repo_metadata_cached(owner, repo, owner_token, metadata_cache)
       releases <- if (cache_key %in% names(releases_cache)) {
-        releases_cache[[cache_key]] %||% list()
+        releases_cache[[cache_key]]
       } else {
         fetch_releases(owner, repo, owner_token)
       }

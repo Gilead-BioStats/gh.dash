@@ -110,7 +110,11 @@ test_that("count_ytd_releases returns 0 for NULL or empty list", {
 
 test_that("format_ytd_releases always returns a hyperlink", {
   result <- gh.dash:::format_ytd_releases("org", "repo", NULL)
-  expect_match(result, "<a href=\"https://github.com/org/repo/releases\" title=\"0 releases in past 90 days\" data-sort-value=\"0\">0</a>")
+  expect_match(result, "<a href=\"https://github.com/org/repo/releases\" title=\"0 releases in past 90 days\" data-sort-value=\"\">0</a>")
+  expect_match(
+    gh.dash:::format_ytd_releases("org", "repo", list()),
+    'data-sort-value="0"'
+  )
 })
 
 test_that("repository status summaries expose the requested sortable values", {
@@ -168,12 +172,16 @@ test_that("missing repository status values are sortable as missing, not zero", 
     list(open = NA_integer_, closed = 0L),
     list(opened = NA_integer_, closed = NA_integer_)
   )
+  unavailable_milestone <- gh.dash:::milestone_completion_sort_value(list(
+    list(due_on = "2025-02-01T00:00:00Z", open_issues = NA_integer_, closed_issues = 3L)
+  ))
 
   expect_match(no_date_release, 'data-sort-value=""')
   expect_match(no_milestone_date, 'data-sort-value=""')
   expect_match(unavailable_issues, 'data-sort-value=""')
   expect_match(gh.dash:::format_pr_summary("org", "repo", NULL), 'data-sort-value=""')
   expect_match(gh.dash:::format_branch_comparison("org", "repo", NULL), 'data-sort-value=""')
+  expect_equal(unavailable_milestone, "")
   expect_equal(gh.dash:::milestone_completion_sort_value(list()), "")
 })
 
@@ -214,6 +222,43 @@ test_that("report sorting handles real clicks without changing milestone cells o
 
   expect_null(attr(output, "status"))
   expect_true(any(grepl("all seven columns", output, fixed = TRUE)))
+})
+
+test_that("sortable headers keep focusable tooltip icons outside buttons", {
+  report_path <- system.file("report", "package_status_report.Rmd", package = "gh.dash")
+  report_lines <- readLines(report_path, warn = FALSE)
+  chunk_start <- grep("^```\\{r status_table", report_lines)[[1L]]
+  chunk_lines <- report_lines[(chunk_start + 1L):length(report_lines)]
+  chunk_end <- which(chunk_lines == "```")[[1L]] - 1L
+  render_env <- new.env(parent = globalenv())
+  eval(parse(text = paste(chunk_lines[seq_len(chunk_end)], collapse = "\n"))[[1L]], render_env)
+  status <- data.frame(
+    repo = gh.dash:::format_repo_link("org", "repo"),
+    latest_release = gh.dash:::format_release_summary("org", "repo", NULL, NULL),
+    upcoming_milestones = gh.dash:::format_milestone_summary("org", "repo", list()),
+    issue_summary = gh.dash:::format_issue_summary(
+      "org", "repo",
+      list(open = 0L, closed = 0L),
+      list(opened = 0L, closed = 0L)
+    ),
+    open_prs = gh.dash:::format_pr_summary("org", "repo", 0L),
+    dev_branch_status = gh.dash:::format_branch_comparison("org", "repo", NULL),
+    ytd_releases = gh.dash:::format_ytd_releases("org", "repo", list()),
+    stringsAsFactors = FALSE
+  )
+  html <- as.character(render_env$render_status_table(status))
+  buttons <- regmatches(
+    html,
+    gregexpr(
+      "(?s)<button[^>]*class=\"status-table__sort-button\"[^>]*>.*?</button>",
+      html,
+      perl = TRUE
+    )
+  )[[1L]]
+
+  expect_length(buttons, 7L)
+  expect_false(any(grepl("info-icon", buttons, fixed = TRUE)))
+  expect_match(html, "</button>\\s*<span class=\"info-icon\"")
 })
 
 test_that("derive_latest_release skips drafts and prereleases", {
@@ -294,6 +339,27 @@ test_that("summarize_github_repos assembles release and milestone summaries", {
   expect_match(result$upcoming_milestones, "<a href=\"https://github.com/org/repo/milestone/1\">")
   expect_match(result$upcoming_milestones, "3 open of 5")
   expect_match(result$ytd_releases, "<a href=\"https://github.com/org/repo/releases\" title=\"0 releases in past 90 days\"")
+})
+
+test_that("a failed cached release request stays missing for sorting", {
+  result <- with_mocked_bindings(
+    summarize_github_repos(
+      "org/repo",
+      releases_cache = stats::setNames(list(NULL), "org/repo")
+    ),
+    fetch_repo_metadata = function(...) list(private = FALSE),
+    fetch_releases = function(...) stop("cached release result should be used"),
+    fetch_open_milestones = function(...) list(),
+    fetch_open_prs = function(...) 0L,
+    fetch_issue_counts = function(...) list(
+      issues_snapshot = list(open = 0L, closed = 0L),
+      issues_90day = list(opened = 0L, closed = 0L)
+    ),
+    fetch_branch_comparison = function(...) NULL
+  )
+
+  expect_match(result$latest_release, 'data-sort-value=""')
+  expect_match(result$ytd_releases, 'data-sort-value=""')
 })
 
 test_that("summarize_github_repos includes open PR count", {
