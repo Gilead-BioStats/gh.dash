@@ -5,21 +5,56 @@ date: "`r format(Sys.time(), '%B %d, %Y %H:%M %Z')`"
 output: html_document
 params:
   token: NULL
+  ownerTokens: NULL
   packageList: NULL
   title: "Tidyverse"
   repo: "gh.dash"
   qualification_registry_url: NULL
   pr_activity_days: 365
+  pr_review_method: "rest"
   tabs: !r c("repo-status", "pr-activity", "quality")
 ---
 
 This report summarizes the current release and milestone status for a selection of `r params$title` packages hosted on GitHub.
 
+```{r publishing_workflow_link, echo=FALSE, results='asis'}
+repo <- params$repo
+if (is.character(repo) && length(repo) == 1L && !is.na(repo) &&
+    grepl("^[A-Za-z0-9]+(-[A-Za-z0-9]+)*/[A-Za-z0-9._-]+$", repo) &&
+    nchar(sub("/.*$", "", repo)) <= 39L &&
+    !grepl("/[.]{1,2}$", repo)) {
+  actions_url <- paste0("https://github.com/", repo, "/actions")
+  htmltools::tags$p(
+    htmltools::tags$a(
+      href = actions_url,
+      "Repository Actions"
+    ),
+    " | ",
+    htmltools::tags$a(
+      href = paste0(actions_url, "/workflows/pages/pages-build-deployment"),
+      "GitHub Pages build and deployment runs"
+    )
+  )
+}
+```
+
 ```{r setup, message=FALSE, echo=FALSE}
 library(gh.dash)
 
 # Use token from params, fallback to automatic discovery
-github_token <- params$token
+repo_tokens <- if (is.list(params$token)) {
+  params$token
+} else {
+  list(default = params$token)
+}
+github_token <- repo_tokens$default
+owner_tokens <- if (is.null(repo_tokens$owners)) character(0) else repo_tokens$owners
+extra_owner_tokens <- unlist(params$ownerTokens, use.names = TRUE)
+if (length(extra_owner_tokens)) {
+  keep <- !tolower(names(owner_tokens)) %in% tolower(names(extra_owner_tokens))
+  owner_tokens <- c(extra_owner_tokens, owner_tokens[keep])
+}
+if (length(owner_tokens)) repo_tokens$owners <- owner_tokens
 qualification_registry_url <- params$qualification_registry_url
 qualification_registry <- NULL
 pr_activity_days <- gh.dash:::validate_lookback_days(params$pr_activity_days)
@@ -39,10 +74,19 @@ repos <- if (is.null(params$packageList)) {
 
 tabs <- as.character(unlist(params$tabs, use.names = FALSE))
 
+timed_phase <- function(label, expr) {
+  started <- proc.time()[["elapsed"]]
+  on.exit(cat(sprintf("Report phase %s: %.3f seconds\n",
+                      label, proc.time()[["elapsed"]] - started), file = stderr()))
+  force(expr)
+}
+
+metadata_cache <- new.env(parent = emptyenv())
+
 # Pre-fetch releases once for all repos when at least one releases-dependent
 # tab is active. Both repo-status and quality pipelines consume releases; this
 # cache is passed to each, avoiding duplicate fetch_releases() API calls.
-releases_cache <- if (
+releases_cache <- timed_phase("release prefetch", if (
   length(repos) > 0L &&
     any(c("repo-status", "quality") %in% tabs)
 ) {
@@ -50,14 +94,16 @@ releases_cache <- if (
   unique_repos <- unique(repos)
   rl <- lapply(unique_repos, function(r) {
     parts <- gh.dash:::split_repo_slug(r)
-    gh.dash:::fetch_releases(parts$owner, parts$repo, github_token)
+    gh.dash:::fetch_releases(
+      parts$owner, parts$repo, gh.dash:::repo_token(repo_tokens, parts$owner)
+    )
   })
   setNames(rl, unique_repos)
 } else {
   NULL
-}
+})
 
-status <- if (length(repos) == 0L || !"repo-status" %in% tabs) {
+status <- timed_phase("repository status", if (length(repos) == 0L || !"repo-status" %in% tabs) {
   data.frame(
     repo = character(0),
     latest_release = character(0),
@@ -71,13 +117,14 @@ status <- if (length(repos) == 0L || !"repo-status" %in% tabs) {
 } else {
   summarize_github_repos(
     repos,
-    token = github_token,
+    token = repo_tokens,
     qualification_registry = qualification_registry,
-    releases_cache = releases_cache
+    releases_cache = releases_cache,
+    metadata_cache = metadata_cache
   )
-}
+})
 
-pr_activity <- if (length(repos) == 0L || !"pr-activity" %in% tabs) {
+pr_activity <- timed_phase("PR activity", if (length(repos) == 0L || !"pr-activity" %in% tabs) {
   empty <- data.frame(
     user = character(0),
     prs_opened = integer(0),
@@ -93,12 +140,13 @@ pr_activity <- if (length(repos) == 0L || !"pr-activity" %in% tabs) {
 } else {
   summarize_pr_activity_by_user(
     repos,
-    token = github_token,
-    days = pr_activity_days
+    token = repo_tokens,
+    days = pr_activity_days,
+    review_method = params$pr_review_method
   )
-}
+})
 
-quality <- if (!"quality" %in% tabs || length(repos) == 0L) {
+quality <- timed_phase("quality", if (!"quality" %in% tabs || length(repos) == 0L) {
   data.frame(
     repo = character(0),
     test_count = integer(0),
@@ -108,10 +156,11 @@ quality <- if (!"quality" %in% tabs || length(repos) == 0L) {
 } else {
   gh.dash:::summarize_repo_quality(
     repos,
-    token = github_token,
-    releases_cache = releases_cache
+    token = repo_tokens,
+    releases_cache = releases_cache,
+    metadata_cache = metadata_cache
   )
-}
+})
 ```
 
 ```{r report_styles, echo = FALSE, results = 'asis'}
@@ -265,6 +314,32 @@ styles <- c(
   "  letter-spacing: 0.04em;",
   "  text-transform: uppercase;",
   "  color: #475569;",
+  "}",
+  "",
+  ".status-table__sort-button {",
+  "  appearance: none;",
+  "  border: 0;",
+  "  padding: 0;",
+  "  background: transparent;",
+  "  color: inherit;",
+  "  font: inherit;",
+  "  letter-spacing: inherit;",
+  "  text-align: inherit;",
+  "  text-transform: inherit;",
+  "  cursor: pointer;",
+  "}",
+  "",
+  ".status-table__sort-button:focus-visible {",
+  "  outline: 2px solid #0284c7;",
+  "  outline-offset: 3px;",
+  "  border-radius: 0.15rem;",
+  "}",
+  "",
+  ".status-table__sort-indicator {",
+  "  display: inline-block;",
+  "  min-width: 1em;",
+  "  margin-left: 0.25rem;",
+  "  color: #0284c7;",
   "}",
   "",
   ".info-icon {",
@@ -445,6 +520,40 @@ cat(paste(styles, collapse = "\n"))
 ```
 
 ```{r status_table, echo=FALSE}
+sort_value <- function(html) {
+  match <- regmatches(html, regexec('data-sort-value="([^"]*)"', html))
+  if (length(match[[1]]) < 2L) "" else match[[1]][[2]]
+}
+
+sortable_header <- function(class, type, label, info_icon = NULL) {
+  htmltools::tags$th(
+    scope = "col",
+    class = class,
+    `aria-sort` = "none",
+    htmltools::tagList(
+      htmltools::tags$button(
+        type = "button",
+        class = "status-table__sort-button",
+        `data-sort-type` = type,
+        htmltools::tagList(
+          label,
+          htmltools::tags$span(
+            class = "status-table__sort-indicator",
+            `aria-hidden` = "true",
+            "\u2195"
+          )
+        )
+      ),
+      info_icon
+    )
+  )
+}
+
+numeric_sort_value <- function(value) {
+  value <- suppressWarnings(as.numeric(value))
+  if (length(value) != 1L || !is.finite(value)) "" else as.character(value)
+}
+
 render_status_table <- function(df) {
   if (!nrow(df)) {
     return(htmltools::div(class = "empty-state", "No repositories available."))
@@ -454,30 +563,37 @@ render_status_table <- function(df) {
     htmltools::tags$tr(
       htmltools::tags$td(
         class = "status-table__cell status-table__cell--repo col-repo",
+        `data-sort-value` = sort_value(df$repo[[i]]),
         htmltools::HTML(df$repo[[i]])
       ),
       htmltools::tags$td(
         class = "status-table__cell col-latest-release",
+        `data-sort-value` = sort_value(df$latest_release[[i]]),
         htmltools::HTML(df$latest_release[[i]])
       ),
       htmltools::tags$td(
         class = "status-table__cell col-open-milestones",
+        `data-sort-value` = sort_value(df$upcoming_milestones[[i]]),
         htmltools::HTML(df$upcoming_milestones[[i]])
       ),
       htmltools::tags$td(
         class = "status-table__cell col-issues",
+        `data-sort-value` = sort_value(df$issue_summary[[i]]),
         htmltools::HTML(df$issue_summary[[i]])
       ),
       htmltools::tags$td(
         class = "status-table__cell col-open-prs",
+        `data-sort-value` = sort_value(df$open_prs[[i]]),
         htmltools::HTML(df$open_prs[[i]])
       ),
       htmltools::tags$td(
         class = "status-table__cell col-dev-status",
+        `data-sort-value` = sort_value(df$dev_branch_status[[i]]),
         htmltools::HTML(df$dev_branch_status[[i]])
       ),
       htmltools::tags$td(
         class = "status-table__cell status-table__cell--right col-releases",
+        `data-sort-value` = sort_value(df$ytd_releases[[i]]),
         htmltools::HTML(df$ytd_releases[[i]])
       )
     )
@@ -572,37 +688,33 @@ render_status_table <- function(df) {
           class = "status-table",
           htmltools::tags$thead(
             htmltools::tags$tr(
-              htmltools::tags$th(scope = "col", class = "col-repo", "Repository"),
-              htmltools::tags$th(scope = "col", class = "col-latest-release", "Latest release"),
-              htmltools::tags$th(scope = "col", class = "col-open-milestones", "Open milestones"),
-              htmltools::tags$th(scope = "col", class = "col-issues", "Issues (open/closed)"),
-              htmltools::tags$th(scope = "col", class = "col-open-prs", "Open PRs"),
-              htmltools::tags$th(
-                scope = "col",
-                class = "col-dev-status",
-                htmltools::tagList(
-                  "Dev status",
-                  htmltools::tags$span(
-                    class = "info-icon",
-                    `data-tooltip` = "The difference in commits between 'main' and 'dev' branches: \n A positive number means dev is ahead of main by n commits; \n A negative number means dev is behind main by n commits;\n \"Unavailable\" means that there is no branch named 'dev' and/or 'main'.",
-                    `aria-label` = "The difference in commits between 'main' and 'dev' branches: A positive number means dev is ahead of main by n commits; A negative number means dev is behind main by n commits; \"Unavailable\" means that there is no branch named 'dev' and/or 'main'.",
-                    tabindex = "0",
-                    "i"
-                  )
+              sortable_header("col-repo", "text", "Repository"),
+              sortable_header("col-latest-release", "date", "Latest release"),
+              sortable_header("col-open-milestones", "number", "Open milestones"),
+              sortable_header("col-issues", "number", "Issues (open/closed)"),
+              sortable_header("col-open-prs", "number", "Open PRs"),
+              sortable_header(
+                "col-dev-status",
+                "number",
+                "Dev status",
+                htmltools::tags$span(
+                  class = "info-icon",
+                  `data-tooltip` = "The difference in commits between 'main' and 'dev' branches: \n A positive number means dev is ahead of main by n commits; \n A negative number means dev is behind main by n commits;\n \"Unavailable\" means that there is no branch named 'dev' and/or 'main'.",
+                  `aria-label` = "The difference in commits between 'main' and 'dev' branches: A positive number means dev is ahead of main by n commits; A negative number means dev is behind main by n commits; \"Unavailable\" means that there is no branch named 'dev' and/or 'main'.",
+                  tabindex = "0",
+                  "i"
                 )
               ),
-              htmltools::tags$th(
-                scope = "col",
-                class = "status-table__cell--right col-releases",
-                htmltools::tagList(
-                  "# Releases",
-                  htmltools::tags$span(
-                    class = "info-icon",
-                    `data-tooltip` = "Number of releases over the past 365 days",
-                    `aria-label` = "Number of releases over the past 365 days",
-                    tabindex = "0",
-                    "i"
-                  )
+              sortable_header(
+                "status-table__cell--right col-releases",
+                "number",
+                "# Releases",
+                htmltools::tags$span(
+                  class = "info-icon",
+                  `data-tooltip` = "Number of releases over the past 365 days",
+                  `aria-label` = "Number of releases over the past 365 days",
+                  tabindex = "0",
+                  "i"
                 )
               )
             )
@@ -625,6 +737,13 @@ render_pr_activity_table <- function(df, days) {
   rows <- lapply(seq_len(nrow(df)), function(i) {
     opened <- suppressWarnings(as.numeric(df$prs_opened[[i]]))
     reviewed <- suppressWarnings(as.numeric(df$prs_reviewed[[i]]))
+    ratio_key <- if (!is.finite(opened) || !is.finite(reviewed) || reviewed < 0) {
+      ""
+    } else if (reviewed == 0) {
+      if (opened > 0) "Infinity" else if (opened == 0) "0" else ""
+    } else {
+      sprintf("%.17g", opened / reviewed)
+    }
 
     ratio <- if (!is.finite(reviewed) || reviewed <= 0) {
       if (is.finite(opened) && opened > 0) {
@@ -639,21 +758,12 @@ render_pr_activity_table <- function(df, days) {
     pending_count <- df$prs_pending_review[[i]]
     pending_repos <- df$pending_review_repos[[i]]
     since_date <- format(Sys.Date() - days, "%Y-%m-%d")
-    base_url <- paste0(
-      "https://github.com/pulls?q=is:open+is:pr+review-requested:",
-      utils::URLencode(df$user[[i]], reserved = FALSE),
-      "+updated:>=", since_date
+    full_url <- gh.dash:::build_pr_activity_search_url(
+      user = df$user[[i]],
+      since_date = since_date,
+      type = "review-requested",
+      repos = pending_repos
     )
-    if (length(pending_repos) > 0) {
-      repo_qs <- paste0("+repo:", pending_repos, collapse = "")
-      full_url <- if (nchar(paste0(base_url, repo_qs)) <= 2000L) {
-        paste0(base_url, repo_qs)
-      } else {
-        base_url
-      }
-    } else {
-      full_url <- base_url
-    }
     tooltip_text <- paste(pending_repos, collapse = "\n")
     pending_aria <- if (length(pending_repos) > 0) {
       paste0(pending_count, " PR(s) pending review in: ", paste(pending_repos, collapse = ", "))
@@ -678,22 +788,12 @@ render_pr_activity_table <- function(df, days) {
     active_count <- suppressWarnings(as.integer(df$prs_opened_active[[i]]))
     if (is.na(active_count)) active_count <- 0L
     active_repos <- df$opened_active_repos[[i]]
-    active_base_url <- paste0(
-      "https://github.com/pulls?q=is:open+is:pr+author:",
-      utils::URLencode(df$user[[i]], reserved = FALSE),
-      "+created:>=",
-      since_date
+    active_full_url <- gh.dash:::build_pr_activity_search_url(
+      user = df$user[[i]],
+      since_date = since_date,
+      type = "author",
+      repos = active_repos
     )
-    if (length(active_repos) > 0) {
-      active_repo_qs <- paste0("+repo:", active_repos, collapse = "")
-      active_full_url <- if (nchar(paste0(active_base_url, active_repo_qs)) <= 2000L) {
-        paste0(active_base_url, active_repo_qs)
-      } else {
-        active_base_url
-      }
-    } else {
-      active_full_url <- active_base_url
-    }
     active_tooltip <- paste(active_repos, collapse = "\n")
     active_aria <- if (length(active_repos) > 0) {
       paste0(active_count, " active open PR(s) in: ", paste(active_repos, collapse = ", "))
@@ -720,11 +820,11 @@ render_pr_activity_table <- function(df, days) {
     )
 
     htmltools::tags$tr(
-      htmltools::tags$td(class = "status-table__cell col-pr-user", htmltools::htmlEscape(df$user[[i]])),
-      htmltools::tags$td(class = "status-table__cell status-table__cell--right col-pr-opened", opened_cell),
-      htmltools::tags$td(class = "status-table__cell status-table__cell--right col-pr-reviewed", as.character(df$prs_reviewed[[i]])),
-      htmltools::tags$td(class = "status-table__cell status-table__cell--right col-pr-pending", pending_cell),
-      htmltools::tags$td(class = "status-table__cell status-table__cell--right col-pr-ratio", ratio)
+      htmltools::tags$td(class = "status-table__cell col-pr-user", `data-sort-value` = if (is.na(df$user[[i]])) "" else df$user[[i]], htmltools::htmlEscape(df$user[[i]])),
+      htmltools::tags$td(class = "status-table__cell status-table__cell--right col-pr-opened", `data-sort-value` = numeric_sort_value(df$prs_opened[[i]]), opened_cell),
+      htmltools::tags$td(class = "status-table__cell status-table__cell--right col-pr-reviewed", `data-sort-value` = numeric_sort_value(df$prs_reviewed[[i]]), as.character(df$prs_reviewed[[i]])),
+      htmltools::tags$td(class = "status-table__cell status-table__cell--right col-pr-pending", `data-sort-value` = numeric_sort_value(pending_count), pending_cell),
+      htmltools::tags$td(class = "status-table__cell status-table__cell--right col-pr-ratio", `data-sort-value` = ratio_key, ratio)
     )
   })
 
@@ -795,11 +895,11 @@ render_pr_activity_table <- function(df, days) {
         class = "status-table status-table--compact",
         htmltools::tags$thead(
           htmltools::tags$tr(
-            htmltools::tags$th(scope = "col", class = "col-pr-user", "User"),
-            htmltools::tags$th(scope = "col", class = "status-table__cell--right col-pr-opened", "PRs Opened (Active)"),
-            htmltools::tags$th(scope = "col", class = "status-table__cell--right col-pr-reviewed", "PRs Reviewed"),
-            htmltools::tags$th(scope = "col", class = "status-table__cell--right col-pr-pending", "PRs Pending Review"),
-            htmltools::tags$th(scope = "col", class = "status-table__cell--right col-pr-ratio", "Created/Reviewed")
+            sortable_header("col-pr-user", "text", "User"),
+            sortable_header("status-table__cell--right col-pr-opened", "number", "PRs Opened (Active)"),
+            sortable_header("status-table__cell--right col-pr-reviewed", "number", "PRs Reviewed"),
+            sortable_header("status-table__cell--right col-pr-pending", "number", "PRs Pending Review"),
+            sortable_header("status-table__cell--right col-pr-ratio", "number", "Created/Reviewed")
           )
         ),
         tbody,
@@ -818,21 +918,32 @@ render_quality_table <- function(df) {
   }
 
   rows <- lapply(seq_len(nrow(df)), function(i) {
+    # The quality summary supplies coverage only at its displayed precision.
+    coverage_match <- regmatches(
+      df$coverage[[i]],
+      regexec("(?:^|>)([-+]?[0-9]+(?:\\.[0-9]+)?)%(?:<|$)", df$coverage[[i]], perl = TRUE)
+    )[[1]]
+    coverage_key <- if (length(coverage_match) == 2L) numeric_sort_value(coverage_match[[2]]) else ""
+    qcthat <- df$qcthat_status[[i]]
     htmltools::tags$tr(
       htmltools::tags$td(
         class = "status-table__cell status-table__cell--repo col-quality-repo",
+        `data-sort-value` = sort_value(df$repo[[i]]),
         htmltools::HTML(df$repo[[i]])
       ),
       htmltools::tags$td(
         class = "status-table__cell status-table__cell--right col-coverage",
+        `data-sort-value` = coverage_key,
         htmltools::HTML(df$coverage[[i]])
       ),
       htmltools::tags$td(
         class = "status-table__cell status-table__cell--right col-test-count",
+        `data-sort-value` = numeric_sort_value(df$test_count[[i]]),
         if (is.na(df$test_count[[i]])) "\u2014" else as.character(df$test_count[[i]])
       ),
       htmltools::tags$td(
         class = "status-table__cell col-qcthat",
+        `data-sort-value` = if (!is.na(qcthat) && qcthat %in% c("Yes", "No")) qcthat else "",
         htmltools::htmlEscape(df$qcthat_status[[i]])
       )
     )
@@ -880,10 +991,10 @@ render_quality_table <- function(df) {
         class = "status-table status-table--compact",
         htmltools::tags$thead(
           htmltools::tags$tr(
-            htmltools::tags$th(scope = "col", class = "col-quality-repo", "Repository"),
-            htmltools::tags$th(scope = "col", class = "status-table__cell--right col-coverage", "Test Coverage"),
-            htmltools::tags$th(scope = "col", class = "status-table__cell--right col-test-count", "# of tests"),
-            htmltools::tags$th(scope = "col", class = "col-qcthat", "uses qcthat")
+            sortable_header("col-quality-repo", "text", "Repository"),
+            sortable_header("status-table__cell--right col-coverage", "number", "Test Coverage"),
+            sortable_header("status-table__cell--right col-test-count", "number", "# of tests"),
+            sortable_header("col-qcthat", "text", "uses qcthat")
           )
         ),
         tbody
@@ -1010,6 +1121,64 @@ column_settings_js <- c(
   "(function() {",
   "  var wrappers = document.querySelectorAll('.status-table-wrapper');",
   "  wrappers.forEach(function(wrapper) {",
+  "    var table = wrapper.querySelector('.status-table');",
+  "    var sortButtons = wrapper.querySelectorAll('.status-table__sort-button');",
+  "    if (table && sortButtons.length) {",
+  "      sortButtons.forEach(function(button) {",
+  "        button.addEventListener('click', function(event) {",
+  "          if (event.target.closest('.info-icon')) return;",
+  "          var header = button.closest('th');",
+  "          var tbody = table.tBodies[0];",
+  "          if (!header || !tbody) return;",
+  "",
+  "          var direction = header.getAttribute('aria-sort') === 'ascending' ? 'descending' : 'ascending';",
+  "          var type = button.getAttribute('data-sort-type');",
+  "          var columnIndex = header.cellIndex;",
+  "          var rows = Array.prototype.slice.call(tbody.rows).map(function(row, index) {",
+  "            return { row: row, index: index };",
+  "          });",
+  "",
+  "          function sortValue(row) {",
+  "            var cell = row.cells[columnIndex];",
+  "            if (!cell) return null;",
+  "            var value = cell.getAttribute('data-sort-value');",
+  "            if (value === null || value.trim() === '') return null;",
+  "            if (type === 'number') {",
+  "              var number = Number(value);",
+  "              return Number.isFinite(number) || value === 'Infinity' ? number : null;",
+  "            }",
+  "            if (type === 'date') {",
+  "              var date = Date.parse(value);",
+  "              return Number.isFinite(date) ? date : null;",
+  "            }",
+  "            return value;",
+  "          }",
+  "",
+  "          rows.sort(function(left, right) {",
+  "            var leftValue = sortValue(left.row);",
+  "            var rightValue = sortValue(right.row);",
+  "            if (leftValue === null && rightValue !== null) return 1;",
+  "            if (rightValue === null && leftValue !== null) return -1;",
+  "            if (leftValue === null && rightValue === null) return left.index - right.index;",
+  "            var comparison = type === 'text'",
+  "              ? leftValue.localeCompare(rightValue, undefined, { numeric: true, sensitivity: 'base' })",
+  "              : (leftValue < rightValue ? -1 : (leftValue > rightValue ? 1 : 0));",
+  "            if (comparison === 0) return left.index - right.index;",
+  "            return direction === 'ascending' ? comparison : -comparison;",
+  "          });",
+  "",
+  "          rows.forEach(function(item) { tbody.appendChild(item.row); });",
+  "          sortButtons.forEach(function(otherButton) {",
+  "            var otherHeader = otherButton.closest('th');",
+  "            var active = otherButton === button;",
+  "            if (otherHeader) otherHeader.setAttribute('aria-sort', active ? direction : 'none');",
+  "            var indicator = otherButton.querySelector('.status-table__sort-indicator');",
+  "            if (indicator) indicator.textContent = active ? (direction === 'ascending' ? '\u2191' : '\u2193') : '\u2195';",
+  "          });",
+  "        });",
+  "      });",
+  "    }",
+  "",
   "    var button = wrapper.querySelector('.column-settings__button');",
   "    var panel = wrapper.querySelector('.column-settings__panel');",
   "    if (!button || !panel) return;",

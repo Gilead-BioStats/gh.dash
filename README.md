@@ -18,6 +18,21 @@ The {gh.dash} package includes reusable GitHub Actions workflows that automate r
 
 One workflow keeps the hosted reports current:
 - `render-package-status-report.yaml` handles pushes to main and dev, pull requests, manual workflow_dispatch runs, and a nightly scheduled run at 05:00 UTC. Each job calls the reusable workflow in render-report-reusable.yaml, passing the branch-specific ref and output directory. Main publishes to the root of GitHub Pages, dev publishes to the dev/ subdirectory, and pull requests publish to pr/<number>/ while also posting a comment that links to the preview site. The scheduled run refreshes both environments even when there are no new commits during the day.
+
+Hosted reports link to the calling repository's Actions page and its GitHub Pages build and deployment runs. Users with access can inspect the runs or start a manual report refresh from the appropriate rendering workflow.
+
+### Refresh a hosted report manually
+
+With write access, open **Actions** → **render-package-status-report** → **Run workflow**. Select the `dev` workflow branch, choose `main` or `dev` as the **target**, and run it. The target selects which branch is checked out for rendering: `main` updates the root report and `dev` updates `/dev/`. This generates a fresh report; the GitHub-generated `pages-build-deployment` workflow only publishes the existing Pages source.
+
+Alternatively, run:
+
+```sh
+gh workflow run render-package-status-report.yaml --ref dev -f target=main
+```
+
+Replace `main` with `dev` to refresh the development report. Check the report workflow and the subsequent Pages build and deployment before relying on the published result. GitHub [documents](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site#troubleshooting-publishing-from-a-branch) that commits pushed using `GITHUB_TOKEN` do not trigger a Pages build, so a successful report run alone does not guarantee that the site was updated.
+
 ## Running a Single Report
 
 Use `render_dash()` to generate a local HTML report from an R session:
@@ -37,6 +52,30 @@ render_dash(
 	title = "Tidyverse"
 )
 ```
+
+## PR review retrieval method
+
+REST remains the default for PR-review retrieval in the package, report, and
+reusable workflow. GraphQL batching remains an explicit opt-in pending
+conclusive validation; no performance or reliability improvement is established
+by this default-selection decision.
+
+- Local report: `render_dash(packages, pr_review_method = "graphql")` opts in;
+  `render_dash(packages, pr_review_method = "rest")` explicitly selects REST.
+- PR summary: `summarize_pr_activity_by_user(repos, review_method = "graphql")`
+  opts in; `review_method = "rest"` explicitly selects REST.
+- Direct R Markdown render: pass `params = list(pr_review_method = "graphql")`
+  (or `"rest"`) together with the other report parameters.
+- Reusable workflow: set `pr-review-method: "graphql"` in the caller's `with:`
+  block to opt in, or `pr-review-method: "rest"` to explicitly select REST.
+
+GraphQL review batching bypasses the REST disk review cache and rejects
+incomplete responses. Selecting REST controls review retrieval, not every
+report API call; other report data can still use GraphQL.
+
+Revisit the default only after repeated full-report completion without quota
+failures, with conclusive output-equivalence and reliability validation. Until
+then, retain REST; the complete controlled comparison remains unestablished.
 
 ## Rendering in Development Mode
 
@@ -114,6 +153,10 @@ jobs:
 The following inputs can be customized using the `with:` section. 
 
 - `title` : Report title displayed in the dashboard.
+- `package-ref` (optional): gh.dash ref to install. If omitted, this repository
+  uses its checked-out source; other callers install the default GitHub ref.
+- `pr-review-method` (optional): PR-review retrieval method, `"rest"` (default)
+  or `"graphql"` (explicit opt-in). Set `"rest"` for an explicit rollback.
 - `pkg-list-path` (optional): Path to a CSV file with a `repo` column containing repository slugs (default: `pkg_list.csv`).
 - `qual-repo` (optional): Qualification registry repository slug (e.g. `Gilead-BioStats/r-qualification`). 
 - `qual-path` (optional): Path to the qualification registry CSV within the repo (e.g. `qualified-releases.csv`).

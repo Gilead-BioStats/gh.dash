@@ -6,7 +6,10 @@
 #' @param output_dir Directory where the report should be written.
 #' @param output_file Output filename for the rendered report.
 #' @param title Title for the report.
-#' @param token GitHub personal access token (optional).
+#' @param token GitHub personal access token (optional). For different
+#'   credentials by owner, pass a list with `default` and `owners` (a named
+#'   character vector of tokens keyed by owner). The default token is also used
+#'   for the qualification registry.
 #' @param qualification_registry_url URL or file path to the qualification registry CSV (optional).
 #' @param pr_activity_days Number of days to include in PR activity summaries (default: 365).
 #' @param clean Whether to clean intermediate files after rendering.
@@ -15,6 +18,8 @@
 #'   tab in the vector becomes the initially-active tab. Defaults to all three
 #'   tabs. If `"quality"` is included, the Quality API calls are performed;
 #'   otherwise they are skipped.
+#' @param pr_review_method PR review retrieval method: `"rest"` (default) or
+#'   `"graphql"` batching, which bypasses the disk review cache.
 #'
 #' @return The path to the rendered HTML report (invisibly).
 #' @export
@@ -27,7 +32,8 @@ render_dash <- function(
   qualification_registry_url = NULL,
   pr_activity_days = 365,
   clean = TRUE,
-  tabs = c("repo-status", "pr-activity", "quality")
+  tabs = c("repo-status", "pr-activity", "quality"),
+  pr_review_method = c("rest", "graphql")
 ) {
   if (!requireNamespace("rmarkdown", quietly = TRUE)) {
     stop("Package 'rmarkdown' is required to render the report.", call. = FALSE)
@@ -41,6 +47,7 @@ render_dash <- function(
   packages <- trimws(packages)
   packages <- packages[nzchar(packages)]
   pr_activity_days <- validate_lookback_days(pr_activity_days)
+  pr_review_method <- match.arg(pr_review_method)
 
   valid_tabs <- c("repo-status", "pr-activity", "quality")
   tabs <- as.character(tabs)
@@ -74,7 +81,8 @@ render_dash <- function(
       packageList = packages,
       qualification_registry_url = qualification_registry_url,
       pr_activity_days = pr_activity_days,
-      tabs = tabs
+      tabs = tabs,
+      pr_review_method = pr_review_method
     ),
     clean = clean
   )

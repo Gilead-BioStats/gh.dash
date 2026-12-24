@@ -9,14 +9,17 @@ summarize_pr_activity_by_user(
   token = NULL,
   days = 365,
   use_cache = TRUE,
-  cache_dir = NULL
+  cache_dir = NULL,
+  review_method = c("rest", "graphql")
 )
 }
 \arguments{
 \item{repos}{Character vector of repositories in the form \code{owner/repo}.}
 
 \item{token}{Optional GitHub personal access token. Defaults to the token
-discovered automatically by the gh package when \code{NULL}.}
+discovered automatically by the gh package when \code{NULL}. For different
+credentials by owner, pass a list with \code{default} and \code{owners} (a named
+character vector of tokens keyed by owner).}
 
 \item{days}{Number of days to look back from today (inclusive).}
 
@@ -25,6 +28,10 @@ pull request review payloads. Defaults to \code{TRUE}.}
 
 \item{cache_dir}{Optional cache directory path. When \code{NULL}, a platform-
 appropriate default cache location is used.}
+
+\item{review_method}{Review retrieval method. The default \code{"rest"} preserves
+existing behavior. \code{"graphql"} batches requests per repository
+and fails on incomplete responses; it bypasses the disk review cache.}
 }
 \value{
 A data frame with columns \code{user}, \code{prs_opened}, \code{prs_opened_active},

@@ -13,7 +13,8 @@ render_dash(
   qualification_registry_url = NULL,
   pr_activity_days = 365,
   clean = TRUE,
-  tabs = c("repo-status", "pr-activity", "quality")
+  tabs = c("repo-status", "pr-activity", "quality"),
+  pr_review_method = c("rest", "graphql")
 )
 }
 \arguments{
@@ -25,7 +26,10 @@ render_dash(
 
 \item{title}{Title for the report.}
 
-\item{token}{GitHub personal access token (optional).}
+\item{token}{GitHub personal access token (optional). For different
+credentials by owner, pass a list with \code{default} and \code{owners} (a named
+character vector of tokens keyed by owner). The default token is also used
+for the qualification registry.}
 
 \item{qualification_registry_url}{URL or file path to the qualification registry CSV (optional).}
 
@@ -38,6 +42,9 @@ Valid values are \code{"repo-status"}, \code{"pr-activity"}, and \code{"quality"
 tab in the vector becomes the initially-active tab. Defaults to all three
 tabs. If \code{"quality"} is included, the Quality API calls are performed;
 otherwise they are skipped.}
+
+\item{pr_review_method}{PR review retrieval method: \code{"rest"} (default) or
+\code{"graphql"} batching, which bypasses the disk review cache.}
 }
 \value{
 The path to the rendered HTML report (invisibly).

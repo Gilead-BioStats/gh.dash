@@ -5,12 +5,17 @@
 #'
 #' @param repos Character vector of repositories in the form `owner/repo`.
 #' @param token Optional GitHub personal access token. Defaults to the token
-#'   discovered automatically by the gh package when `NULL`.
+#'   discovered automatically by the gh package when `NULL`. For different
+#'   credentials by owner, pass a list with `default` and `owners` (a named
+#'   character vector of tokens keyed by owner).
 #' @param days Number of days to look back from today (inclusive).
 #' @param use_cache Logical indicating whether to use local disk cache for
 #'   pull request review payloads. Defaults to `TRUE`.
 #' @param cache_dir Optional cache directory path. When `NULL`, a platform-
 #'   appropriate default cache location is used.
+#' @param review_method Review retrieval method. The default `"rest"` preserves
+#'   existing behavior. `"graphql"` batches requests per repository
+#'   and fails on incomplete responses; it bypasses the disk review cache.
 #'
 #' @return A data frame with columns `user`, `prs_opened`, `prs_opened_active`,
 #'   `prs_reviewed`, `prs_pending_review`, `total_activity`,
@@ -35,12 +40,14 @@ summarize_pr_activity_by_user <- function(
   token = NULL,
   days = 365,
   use_cache = TRUE,
-  cache_dir = NULL
+  cache_dir = NULL,
+  review_method = c("rest", "graphql")
 ) {
   validate_repo_vector(repos)
   days <- validate_lookback_days(days)
   use_cache <- isTRUE(use_cache)
   cache_dir <- resolve_pr_activity_cache_dir(cache_dir)
+  review_method <- match.arg(review_method)
 
   since_date <- Sys.Date() - days
 
@@ -67,12 +74,13 @@ summarize_pr_activity_by_user <- function(
     repo_parts <- split_repo_slug(owner_repo)
     owner <- repo_parts$owner
     repo <- repo_parts$repo
+    owner_token <- repo_token(token, owner)
 
     pulls_cache_key <- paste(owner, repo, as.character(since_date), sep = "|")
     if (exists(pulls_cache_key, envir = pulls_cache, inherits = FALSE)) {
       pulls <- get(pulls_cache_key, envir = pulls_cache, inherits = FALSE)
     } else {
-      pulls <- fetch_pull_requests_since(owner, repo, token, since_date)
+      pulls <- fetch_pull_requests_since(owner, repo, owner_token, since_date)
       assign(pulls_cache_key, pulls, envir = pulls_cache)
     }
 
@@ -80,7 +88,13 @@ summarize_pr_activity_by_user <- function(
       next
     }
 
-    for (pr in pulls) {
+    batch_key <- paste0(pulls_cache_key, "|graphql")
+    if (review_method == "graphql" &&
+        !exists(batch_key, envir = reviews_cache, inherits = FALSE)) {
+      assign(batch_key, fetch_pull_request_reviews_batch(pulls, owner_token), envir = reviews_cache)
+    }
+    for (pr_idx in seq_along(pulls)) {
+      pr <- pulls[[pr_idx]]
       author <- first_non_empty(
         as.character(pr$user$login),
         ""
@@ -117,7 +131,9 @@ summarize_pr_activity_by_user <- function(
       updated_at <- first_non_empty(as.character(pr$updated_at), "")
 
       review_cache_key <- paste(owner, repo, number, updated_at, use_cache, sep = "|")
-      if (exists(review_cache_key, envir = reviews_cache, inherits = FALSE)) {
+      if (review_method == "graphql") {
+        reviews <- get(batch_key, envir = reviews_cache, inherits = FALSE)[[pr_idx]]
+      } else if (exists(review_cache_key, envir = reviews_cache, inherits = FALSE)) {
         reviews <- get(review_cache_key, envir = reviews_cache, inherits = FALSE)
       } else {
         reviews <- fetch_pull_request_reviews_cached(
@@ -125,7 +141,7 @@ summarize_pr_activity_by_user <- function(
           repo = repo,
           pull_number = number,
           updated_at = updated_at,
-          token = token,
+          token = owner_token,
           use_cache = use_cache,
           cache_dir = cache_dir
         )
@@ -138,8 +154,8 @@ summarize_pr_activity_by_user <- function(
 
       reviewers <- unique(vapply(reviews, function(review) {
         submitted_at <- parse_github_timestamp(review$submitted_at)
-        login <- first_non_empty(as.character(review$user$login), "")
-        state <- toupper(first_non_empty(as.character(review$state), ""))
+        login <- as.character(review$user$login %||% "")
+        state <- toupper(as.character(review$state %||% ""))
 
         if (
           nzchar(login) &&

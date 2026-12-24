@@ -1,3 +1,25 @@
+# gh.dash v1.2.0
+
+## New features
+
+- Added accessible sorting to all Repository Status, PR Activity, and Quality table columns, with missing data kept last.
+- Added links in hosted reports to the calling repository's Actions and GitHub Pages deployment runs.
+- Added owner-specific GitHub credentials for repositories, with the default token used for other owners and the qualification registry.
+- Added opt-in batched GraphQL PR-review retrieval. REST remains the default; GraphQL bypasses the REST review disk cache.
+
+## Improvements
+
+- Reuse repository metadata within a report render and record timings for report collection phases.
+- Documented how to manually refresh a hosted report and verify its Pages deployment.
+- Added reusable workflow inputs for the package ref, owner-specific credentials, and PR-review retrieval method.
+- Disabled Pages previews for draft pull requests until they are marked ready for review.
+
+## Bug fixes
+
+- Fixed PR Activity links across multiple repositories to group repository filters with `OR` instead of requiring every repository to match.
+- Preserved REST rendering with older report templates selected via `package-ref`, and added clear errors for unsupported options.
+- Ensured `package-ref` is honored when rendering from the gh.dash repository itself.
+
 # gh.dash v1.1.0
 
 ## Overview

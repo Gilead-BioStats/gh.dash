@@ -23,7 +23,11 @@ format_repo_link <- function(owner, repo, is_private = FALSE) {
     link_content <- repo_text
   }
 
-  as.character(htmltools::tags$a(href = url, link_content))
+  as.character(htmltools::tags$a(
+    href = url,
+    `data-sort-value` = tolower(repo_text),
+    link_content
+  ))
 }
 
 #' Format release summary with qualification badge
@@ -49,13 +53,19 @@ format_release_summary <- function(owner, repo, release, registry) {
       variant = "slate"
     )
     link <- releases_url
-    return(as.character(htmltools::tags$a(href = link, htmltools::HTML(label))))
+    return(as.character(htmltools::tags$a(
+      href = link,
+      `data-sort-value` = "",
+      htmltools::HTML(label)
+    )))
   }
 
   tag <- first_non_empty(release$tag_name, release$name, "Unnamed release")
   date <- release$published_at
+  sort_date <- parse_release_date(date)
+  sort_value <- if (is.na(sort_date)) "" else format(sort_date, "%Y-%m-%d")
 
-  if (!is.null(date) && nzchar(date)) {
+  if (!is.null(date) && length(date) > 0L && !is.na(date) && nzchar(date)) {
     pretty <- substr(date, 1L, 10L)
     label <- tailwind_label(
       tag,
@@ -67,7 +77,11 @@ format_release_summary <- function(owner, repo, release, registry) {
   }
 
   target <- first_non_empty(release$html_url, paste0(releases_url, "/tag/", tag), releases_url)
-  release_badge <- as.character(htmltools::tags$a(href = target, htmltools::HTML(label)))
+  release_badge <- as.character(htmltools::tags$a(
+    href = target,
+    `data-sort-value` = sort_value,
+    htmltools::HTML(label)
+  ))
 
   qualification_badge <- format_release_qualification(owner, repo, tag, registry)
   badges <- c(release_badge, qualification_badge)
@@ -178,10 +192,15 @@ build_prior_qualification_title <- function(date, version) {
 #' @importFrom htmltools tags HTML
 format_milestone_summary <- function(owner, repo, milestones) {
   base_url <- sprintf("https://github.com/%s/%s/milestones", owner, repo)
+  sort_value <- milestone_completion_sort_value(milestones)
 
   if (is.null(milestones) || !length(milestones)) {
     label <- tailwind_label("None", title = "No open milestones", variant = "slate")
-    return(as.character(htmltools::tags$a(href = base_url, htmltools::HTML(label))))
+    content <- htmltools::tags$a(href = base_url, htmltools::HTML(label))
+    return(as.character(htmltools::tags$span(
+      `data-sort-value` = sort_value,
+      content
+    )))
   }
 
   entries <- vapply(
@@ -196,10 +215,56 @@ format_milestone_summary <- function(owner, repo, milestones) {
 
   if (!length(entries)) {
     label <- tailwind_label("None", title = "No open milestones", variant = "slate")
-    return(as.character(htmltools::tags$a(href = base_url, htmltools::HTML(label))))
+    content <- htmltools::tags$a(href = base_url, htmltools::HTML(label))
+    return(as.character(htmltools::tags$span(
+      `data-sort-value` = sort_value,
+      content
+    )))
   }
 
-  paste(entries, collapse = " ")
+  as.character(htmltools::tags$span(
+    `data-sort-value` = sort_value,
+    htmltools::HTML(paste(entries, collapse = " "))
+  ))
+}
+
+milestone_completion_sort_value <- function(milestones) {
+  if (is.null(milestones) || !length(milestones)) {
+    return("")
+  }
+
+  due_dates <- lapply(milestones, function(milestone) {
+    due_on <- milestone$due_on
+    if (is.null(due_on) || !length(due_on) || is.na(due_on) || !nzchar(due_on)) {
+      return(as.Date(NA_character_))
+    }
+    parse_release_date(due_on)
+  })
+  valid_dates <- vapply(due_dates, function(date) !is.na(date), logical(1))
+  if (!any(valid_dates)) {
+    return("")
+  }
+
+  earliest_date <- min(as.Date(unlist(due_dates[valid_dates]), origin = "1970-01-01"))
+  earliest <- which(vapply(
+    due_dates,
+    function(date) !is.na(date) && date == earliest_date,
+    logical(1)
+  ))[[1L]]
+  milestone <- milestones[[earliest]]
+  open_count <- status_numeric_sort_value(milestone$open_issues)
+  closed_count <- status_numeric_sort_value(milestone$closed_issues)
+  if (!nzchar(open_count) || !nzchar(closed_count)) {
+    return("")
+  }
+  open_count <- as.numeric(open_count)
+  closed_count <- as.numeric(closed_count)
+  total <- open_count + closed_count
+  if (!is.finite(total) || total <= 0) {
+    return("")
+  }
+
+  format(closed_count / total, scientific = FALSE, trim = TRUE)
 }
 
 #' Format single milestone as HTML
@@ -326,7 +391,8 @@ format_issue_summary <- function(owner, repo, issues_snapshot, issues_90day) {
   closed_count <- issues_snapshot$closed
   opened_90  <- issues_90day$opened
   closed_90  <- issues_90day$closed
-  link_text <- if (is.na(open_count) || is.na(closed_count)) {
+  counts_available <- !is.na(open_count) && !is.na(closed_count)
+  link_text <- if (!counts_available) {
     "Unavailable"
   } else {
     sprintf("%d / %d", open_count, closed_count)
@@ -340,7 +406,23 @@ format_issue_summary <- function(owner, repo, issues_snapshot, issues_90day) {
   } else {
     sprintf("%d opened / %d closed in past 90 days", opened_90, closed_90)
   }
-  as.character(htmltools::tags$a(href = url, title = tooltip, link_text))
+  as.character(htmltools::tags$a(
+    href = url,
+    title = tooltip,
+    `data-sort-value` = if (counts_available) status_numeric_sort_value(open_count) else "",
+    link_text
+  ))
+}
+
+status_numeric_sort_value <- function(value) {
+  if (is.null(value) || length(value) != 1L || is.na(value)) {
+    return("")
+  }
+  number <- suppressWarnings(as.numeric(value))
+  if (!is.finite(number)) {
+    return("")
+  }
+  format(number, scientific = FALSE, trim = TRUE)
 }
 
 #' Format pull request summary as HTML
@@ -356,17 +438,27 @@ format_issue_summary <- function(owner, repo, issues_snapshot, issues_90day) {
 format_pr_summary <- function(owner, repo, pr_count) {
   base_url <- sprintf("https://github.com/%s/%s/pulls", owner, repo)
 
-  if (is.null(pr_count)) {
-    return(as.character(htmltools::tags$a(href = base_url, "Unavailable")))
+  sort_value <- status_numeric_sort_value(pr_count)
+  if (!nzchar(sort_value)) {
+    return(as.character(htmltools::tags$a(
+      href = base_url,
+      `data-sort-value` = "",
+      "Unavailable"
+    )))
   }
 
-  if (pr_count == 0) {
-    return(as.character(htmltools::tags$a(href = base_url, "None")))
+  if (as.numeric(sort_value) == 0) {
+    return(as.character(htmltools::tags$a(
+      href = base_url,
+      `data-sort-value` = sort_value,
+      "None"
+    )))
   }
 
   as.character(
     htmltools::tags$a(
       href = base_url,
+      `data-sort-value` = sort_value,
       sprintf("%d", pr_count)
     )
   )
@@ -384,9 +476,21 @@ format_pr_summary <- function(owner, repo, pr_count) {
 #' @importFrom htmltools tags
 format_branch_comparison <- function(owner, repo, comparison) {
   status_text <- branch_status_text(comparison)
+  sort_value <- ""
+  if (!is.null(comparison)) {
+    ahead <- status_numeric_sort_value(comparison$ahead_by)
+    behind <- status_numeric_sort_value(comparison$behind_by)
+    if (nzchar(ahead) && nzchar(behind)) {
+      sort_value <- as.character(as.numeric(ahead) - as.numeric(behind))
+    }
+  }
 
   repo_url <- sprintf("https://github.com/%s/%s/compare/main...dev", owner, repo)
-  anchor <- htmltools::tags$a(href = repo_url, status_text)
+  anchor <- htmltools::tags$a(
+    href = repo_url,
+    `data-sort-value` = sort_value,
+    status_text
+  )
   as.character(anchor)
 }
 
@@ -489,7 +593,12 @@ format_ytd_releases <- function(owner, repo, releases) {
   count_90 <- count_releases_last_n_days(releases, 90)
   url <- sprintf("https://github.com/%s/%s/releases", owner, repo)
   tooltip <- sprintf("%s releases in past 90 days", count_90)
-  as.character(htmltools::tags$a(href = url, title = tooltip, as.character(count_365)))
+  as.character(htmltools::tags$a(
+    href = url,
+    title = tooltip,
+    `data-sort-value` = if (is.null(releases)) "" else as.character(count_365),
+    as.character(count_365)
+  ))
 }
 
 #' Get branch status text
