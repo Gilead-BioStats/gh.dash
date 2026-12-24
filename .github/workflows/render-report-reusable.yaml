@@ -131,14 +131,14 @@ jobs:
             any::remotes
 
       - name: Install gh.dash from local checkout
-        if: ${{ github.repository == 'Gilead-BioStats/gh.dash' }}
+        if: ${{ github.repository == 'Gilead-BioStats/gh.dash' && inputs.package-ref == '' }}
         uses: r-lib/actions/setup-r-dependencies@v2
         with:
           extra-packages: |
             local::.
 
       - name: Install gh.dash from GitHub
-        if: ${{ github.repository != 'Gilead-BioStats/gh.dash' }}
+        if: ${{ github.repository != 'Gilead-BioStats/gh.dash' || inputs.package-ref != '' }}
         shell: Rscript {0}
         env:
           GH_DASH_PACKAGE_REF: ${{ inputs.package-ref }}

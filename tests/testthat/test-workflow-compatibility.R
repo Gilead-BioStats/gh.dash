@@ -48,3 +48,33 @@ test_that("workflow parameters support old and current report templates", {
     template, params = configure_params("graphql", "example"), quiet = TRUE
   )))
 })
+
+test_that("workflow selects the requested package ref for every caller", {
+  skip_if_not_installed("yaml")
+  workflow <- testthat::test_path("..", "..", ".github", "workflows", "render-report-reusable.yaml")
+  skip_if_not(file.exists(workflow))
+  steps <- yaml::read_yaml(workflow)$jobs$render$steps
+  condition <- function(name) {
+    step <- Filter(function(x) identical(x$name, name), steps)
+    expect_length(step, 1L)
+    step[[1]][["if"]]
+  }
+  local_condition <- condition("Install gh.dash from local checkout")
+  github_condition <- condition("Install gh.dash from GitHub")
+  evaluate <- function(expression, repository, ref) {
+    expression <- sub("^\\$\\{\\{\\s*", "", expression)
+    expression <- sub("\\s*\\}\\}$", "", expression)
+    expression <- gsub("github.repository", dQuote(repository, q = FALSE), expression, fixed = TRUE)
+    expression <- gsub("inputs.package-ref", dQuote(ref, q = FALSE), expression, fixed = TRUE)
+    expression <- gsub("&&", "&", expression, fixed = TRUE)
+    expression <- gsub("||", "|", expression, fixed = TRUE)
+    eval(parse(text = expression), envir = baseenv())
+  }
+  for (repository in c("Gilead-BioStats/gh.dash", "other/dashboard")) {
+    for (ref in c("", "v1.1.0")) {
+      local <- repository == "Gilead-BioStats/gh.dash" && ref == ""
+      expect_identical(evaluate(local_condition, repository, ref), local)
+      expect_identical(evaluate(github_condition, repository, ref), !local)
+    }
+  }
+})

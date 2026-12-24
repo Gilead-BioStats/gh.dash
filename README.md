@@ -153,6 +153,8 @@ jobs:
 The following inputs can be customized using the `with:` section. 
 
 - `title` : Report title displayed in the dashboard.
+- `package-ref` (optional): gh.dash ref to install. If omitted, this repository
+  uses its checked-out source; other callers install the default GitHub ref.
 - `pr-review-method` (optional): PR-review retrieval method, `"rest"` (default)
   or `"graphql"` (explicit opt-in). Set `"rest"` for an explicit rollback.
 - `pkg-list-path` (optional): Path to a CSV file with a `repo` column containing repository slugs (default: `pkg_list.csv`).
