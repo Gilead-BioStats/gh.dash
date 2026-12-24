@@ -228,12 +228,26 @@ jobs:
             title = "${{ inputs.title }}",
             repo = "${{ github.repository }}",
             packageList = repos,
-            qualification_registry_url = Sys.getenv("GH_DASH_QUAL_REGISTRY_URL", unset = ""),
-            pr_review_method = Sys.getenv("GH_DASH_PR_REVIEW_METHOD")
+            qualification_registry_url = Sys.getenv("GH_DASH_QUAL_REGISTRY_URL", unset = "")
           )
-          if (nzchar(owner)) report_params$ownerTokens <- setNames(owner_token, owner)
+          report_template <- system.file("report", "package_status_report.Rmd", package = "gh.dash")
+          template_params <- names(rmarkdown::yaml_front_matter(report_template)$params)
+          review_method <- Sys.getenv("GH_DASH_PR_REVIEW_METHOD")
+          if ("pr_review_method" %in% template_params) {
+            report_params$pr_review_method <- review_method
+          } else if (review_method != "rest") {
+            stop("The installed gh.dash report template does not support pr-review-method: ",
+                 review_method, ". Use rest or select a newer package-ref.")
+          }
+          if (nzchar(owner)) {
+            if (!"ownerTokens" %in% template_params) {
+              stop("The installed gh.dash report template does not support owner-specific tokens. ",
+                   "Select a newer package-ref.")
+            }
+            report_params$ownerTokens <- setNames(owner_token, owner)
+          }
           rmarkdown::render(
-            input = system.file("report", "package_status_report.Rmd", package = "gh.dash"),
+            input = report_template,
             output_dir = output_dir,
             output_file = "index.html",
             params = report_params

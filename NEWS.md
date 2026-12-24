@@ -17,6 +17,7 @@
 ## Bug fixes
 
 - Fixed PR Activity links across multiple repositories to group repository filters with `OR` instead of requiring every repository to match.
+- Preserved REST rendering with older report templates selected via `package-ref`, and added clear errors for unsupported options.
 
 # gh.dash v1.1.0
 
