@@ -41,7 +41,15 @@ test_that("failed benchmark checkpoints cannot be resumed", {
 
     results <- file.path(state_dir, "aggregate.csv")
     state <- benchmark_new_state("settings", "snapshot", "run")
-    state <- benchmark_mark_failed(state, 1L, "cold", "rest", results)
+    state <- benchmark_mark_failed(
+      state, 1L, "cold", "rest", results,
+      failure_category = "report_render_failure",
+      metrics = list(all_gh_calls = 7L, secret_payload = "must not persist")
+    )
+    failure <- utils::read.csv(results, stringsAsFactors = FALSE)
+    expect_identical(failure$failure_category, "report_render_failure")
+    expect_equal(failure$all_gh_calls, 7)
+    expect_false("secret_payload" %in% names(failure))
     expect_error(benchmark_load_state(results, "settings", TRUE),
                  "complete or failed")
     expect_identical(state$status, "failed")

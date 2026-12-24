@@ -405,6 +405,69 @@ benchmark_record_snapshot_category <- function(metrics, category) {
   invisible(NULL)
 }
 
+benchmark_record_api_failure_category <- function(metrics, category) {
+  allowed <- c(
+    "http_401", "http_403", "http_404", "unrecognized_token_route",
+    "quota_guard_failure", "other_http_network", "api_rate_limit",
+    "api_response_error"
+  )
+  if (!category %in% allowed) category <- "api_response_error"
+  metrics$failure_categories <- unique(c(metrics$failure_categories, category))
+  invisible(NULL)
+}
+
+benchmark_render_failure_category <- function(api_metrics, review_metrics) {
+  categories <- unique(c(api_metrics$failure_categories,
+                         review_metrics$failure_categories))
+  priority <- c(
+    "http_401", "http_403", "http_404", "unrecognized_token_route",
+    "quota_guard_failure", "api_rate_limit", "other_http_network",
+    "api_response_error"
+  )
+  for (category in priority) {
+    if (category %in% categories) return(category)
+  }
+  api_rate_limits <- if (is.null(api_metrics$rate_limits)) 0L else
+    api_metrics$rate_limits
+  review_rate_limits <- if (is.null(review_metrics$rate_limits)) 0L else
+    review_metrics$rate_limits
+  api_errors <- if (is.null(api_metrics$errors)) 0L else api_metrics$errors
+  review_errors <- if (is.null(review_metrics$errors)) 0L else
+    review_metrics$errors
+  if (api_rate_limits > 0L || review_rate_limits > 0L) {
+    return("api_rate_limit")
+  }
+  if (api_errors > 0L || review_errors > 0L) {
+    return("api_response_error")
+  }
+  "report_render_failure"
+}
+
+benchmark_capture_report_render <- function(render, output_path) {
+  failed <- FALSE
+  messages <- tryCatch(
+    capture.output(
+      withCallingHandlers(
+        tryCatch(render(), error = function(err) {
+          failed <<- TRUE
+          NULL
+        }),
+        warning = function(warning) invokeRestart("muffleWarning")
+      ),
+      type = "message"
+    ),
+    error = function(err) {
+      failed <<- TRUE
+      character(0)
+    }
+  )
+  list(
+    messages = messages,
+    failed = failed,
+    output_exists = file.exists(output_path)
+  )
+}
+
 benchmark_quota_after_request <- function(guard, endpoint, result) {
   if (is.null(guard) || !identical(endpoint, "POST /graphql")) return(TRUE)
   cost <- result$data$rateLimit$cost
@@ -430,8 +493,12 @@ checked_request <- function(request, metrics, budget = NULL) {
       if (isTRUE(metrics$snapshot_mode)) {
         category <- benchmark_snapshot_category(quota_error)
         benchmark_record_snapshot_category(metrics, category)
+        benchmark_record_api_failure_category(metrics, category)
         stop(benchmark_snapshot_condition(category))
       }
+      benchmark_record_api_failure_category(
+        metrics, benchmark_snapshot_category(quota_error)
+      )
       stop(conditionMessage(quota_error), call. = FALSE)
     }
     metrics$calls <- metrics$calls + 1L
@@ -447,6 +514,7 @@ checked_request <- function(request, metrics, budget = NULL) {
         metrics$errors <- metrics$errors + 1L
         category <- benchmark_snapshot_category(err)
         benchmark_record_snapshot_category(metrics, category)
+        benchmark_record_api_failure_category(metrics, category)
         stop(benchmark_snapshot_condition(category))
       }
       if (is_404 && identical(endpoint, "GET /repos/{owner}/{repo}/compare/{base}...{head}")) {
@@ -454,6 +522,9 @@ checked_request <- function(request, metrics, budget = NULL) {
         stop(err)
       }
       metrics$errors <- metrics$errors + 1L
+      benchmark_record_api_failure_category(
+        metrics, benchmark_snapshot_category(err)
+      )
       stop("Benchmark API request failed; incomplete report discarded.", call. = FALSE)
     })
     if (identical(endpoint, "POST /graphql") && length(result$errors)) {
@@ -462,17 +533,22 @@ checked_request <- function(request, metrics, budget = NULL) {
       if (grepl("rate.?limit|secondary rate", error_text, ignore.case = TRUE)) {
         metrics$rate_limits <- if (is.null(metrics$rate_limits)) 1L else
           metrics$rate_limits + 1L
+        benchmark_record_api_failure_category(metrics, "api_rate_limit")
+      } else {
+        benchmark_record_api_failure_category(metrics, "api_response_error")
       }
       stop("Benchmark GraphQL response contained errors; incomplete report discarded.", call. = FALSE)
     }
     quota_status <- benchmark_quota_after_request(budget, endpoint, result)
     if (identical(quota_status, "cost_unavailable")) {
       metrics$errors <- metrics$errors + 1L
+      benchmark_record_api_failure_category(metrics, "quota_guard_failure")
       stop("GraphQL quota cost was unavailable; benchmark stopped fail-closed.",
            call. = FALSE)
     }
     if (identical(quota_status, "reserve_reached")) {
       metrics$errors <- metrics$errors + 1L
+      benchmark_record_api_failure_category(metrics, "quota_guard_failure")
       stop("GraphQL quota safety reserve reached; benchmark stopped fail-closed.",
            call. = FALSE)
     }

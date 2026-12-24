@@ -170,11 +170,19 @@ benchmark_save_pair <- function(state, rows, pair, results_path) {
   state
 }
 
-benchmark_fail_pair <- function(state, rows, pair, results_path) {
+benchmark_fail_pair <- function(
+  state,
+  rows,
+  pair,
+  results_path,
+  failure_category = "output_equivalence_failure"
+) {
   if (!is.data.frame(rows) || !nrow(rows) ||
       !identical(as.integer(pair), state$completed_pairs + 1L)) {
     stop("A failed pair must be checkpointed once and in order.", call. = FALSE)
   }
+  rows$status <- "failed"
+  rows$failure_category <- benchmark_normalize_failure_category(failure_category)
   state$rows[[length(state$rows) + 1L]] <- rows
   state$completed_pairs <- as.integer(pair)
   state$status <- "failed"
@@ -190,14 +198,83 @@ benchmark_finish_state <- function(state, results_path) {
   state
 }
 
-benchmark_mark_failed <- function(state, pair, scenario, method, results_path) {
+benchmark_failure_category_values <- function() {
+  c(
+    "benchmark_setup_failure", "report_render_failure",
+    "http_401", "http_403", "http_404", "other_http_network",
+    "unrecognized_token_route", "quota_guard_failure",
+    "api_rate_limit", "api_response_error", "cache_state_failure",
+    "phase_metrics_failure", "output_equivalence_failure"
+  )
+}
+
+benchmark_normalize_failure_category <- function(category) {
+  if (is.character(category) && length(category) == 1L &&
+      !is.na(category) &&
+      category %in% benchmark_failure_category_values()) {
+    category
+  } else {
+    "benchmark_setup_failure"
+  }
+}
+
+benchmark_abort <- function(category, metrics = list()) {
+  category <- benchmark_normalize_failure_category(category)
+  if (!is.list(metrics)) metrics <- list()
+  stop(structure(
+    list(
+      message = paste0("Benchmark failure category: ", category, "."),
+      call = NULL,
+      category = category,
+      metrics = metrics
+    ),
+    class = c("benchmark_failure", "error", "condition")
+  ))
+}
+
+benchmark_condition_failure_category <- function(
+  err,
+  fallback = "benchmark_setup_failure"
+) {
+  if (inherits(err, "benchmark_failure")) {
+    return(benchmark_normalize_failure_category(err$category))
+  }
+  benchmark_normalize_failure_category(fallback)
+}
+
+benchmark_mark_failed <- function(
+  state,
+  pair,
+  scenario,
+  method,
+  results_path,
+  failure_category = "benchmark_setup_failure",
+  metrics = list()
+) {
+  metric_names <- c(
+    "all_gh_calls", "all_gh_errors", "all_gh_rate_limits", "expected_404s",
+    "review_calls", "review_errors", "review_rate_limits", "graphql_cost",
+    "cache_reads", "cache_hits", "cache_misses", "cache_writes"
+  )
+  safe_metrics <- setNames(as.list(rep(NA_real_, length(metric_names))),
+                           metric_names)
+  if (is.list(metrics)) {
+    for (name in intersect(names(metrics), metric_names)) {
+      value <- metrics[[name]]
+      if ((is.integer(value) || is.numeric(value)) && length(value) == 1L &&
+          !is.na(value) && is.finite(value) && value >= 0) {
+        safe_metrics[[name]] <- as.numeric(value)
+      }
+    }
+  }
   failure <- data.frame(
     run_id = state$run_id,
     pair = as.integer(pair),
     cache_condition = scenario,
     method = method,
     status = "failed",
-    failure_category = "benchmark_arm_or_equivalence_failure",
+    failure_category = benchmark_normalize_failure_category(failure_category),
+    as.data.frame(safe_metrics, stringsAsFactors = FALSE),
     stringsAsFactors = FALSE
   )
   state$rows[[length(state$rows) + 1L]] <- failure

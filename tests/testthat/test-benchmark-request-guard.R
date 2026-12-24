@@ -272,6 +272,79 @@ test_that("quota guard fails closed if one GraphQL response consumes the reserve
   expect_equal(metrics$errors, 1L)
 })
 
+test_that("report rendering captures failures and warnings without exposing them", {
+  skip_if_not(file.exists(guard_file))
+  source(guard_file, local = TRUE)
+  directory <- file.path(getwd(), paste0(".benchmark-render-helper-", Sys.getpid()))
+  dir.create(directory, recursive = TRUE)
+  on.exit(unlink(directory, recursive = TRUE), add = TRUE)
+  output <- file.path(directory, "index.html")
+  failed <- benchmark_capture_report_render(
+    function() {
+      warning("private warning")
+      stop("private report payload and token")
+    },
+    output
+  )
+  expect_true(failed$failed)
+  expect_false(failed$output_exists)
+  expect_false(any(grepl("private", failed$messages, fixed = TRUE)))
+
+  completed <- benchmark_capture_report_render(
+    function() {
+      message("Report phase PR activity: 0.001 seconds")
+      writeLines("<html></html>", output)
+    },
+    output
+  )
+  expect_false(completed$failed)
+  expect_true(completed$output_exists)
+  expect_true(any(grepl("Report phase PR activity", completed$messages,
+                        fixed = TRUE)))
+})
+
+test_that("render failure categories prefer sanitized API status over generic errors", {
+  skip_if_not(file.exists(guard_file))
+  source(guard_file, local = TRUE)
+  api_metrics <- new.env(parent = emptyenv())
+  review_metrics <- new.env(parent = emptyenv())
+  api_metrics$failure_categories <- "http_401"
+  api_metrics$errors <- 1L
+  review_metrics$errors <- 0L
+  expect_identical(
+    benchmark_render_failure_category(api_metrics, review_metrics),
+    "http_401"
+  )
+  api_metrics$failure_categories <- character()
+  api_metrics$errors <- 0L
+  expect_identical(
+    benchmark_render_failure_category(api_metrics, review_metrics),
+    "report_render_failure"
+  )
+})
+
+test_that("failed API status codes are categorized without preserving error text", {
+  skip_if_not(file.exists(guard_file))
+  source(guard_file, local = TRUE)
+  categories <- c(`401` = "http_401", `403` = "http_403", `404` = "http_404")
+  for (status in names(categories)) {
+    metrics <- new.env(parent = emptyenv())
+    metrics$calls <- metrics$errors <- metrics$not_found <-
+      metrics$rate_limits <- 0L
+    request <- checked_request(function(...) {
+      stop(structure(
+        list(message = "private URL and response payload"),
+        class = c(paste0("http_error_", status), "error", "condition")
+      ))
+    }, metrics)
+    expect_error(
+      request("GET /repos/{owner}/{repo}"),
+      "Benchmark API request failed; incomplete report discarded."
+    )
+    expect_identical(metrics$failure_categories, unname(categories[[status]]))
+  }
+})
+
 test_that("snapshot diagnostics expose sanitized HTTP and network categories", {
   skip_if_not(file.exists(guard_file))
   source(guard_file, local = TRUE)

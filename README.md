@@ -171,7 +171,11 @@ fails closed. Waiting logs contain only aggregate delay information.
 Snapshot failures report only fixed categories: `http_401`, `http_403`,
 `http_404`, `unrecognized_token_route`, `other_http_network`, or
 `quota_guard_failure`. Error text, endpoint URLs, repository names, and tokens
-are not included.
+are not included. Render failures are likewise recorded with an allow-listed
+`failure_category` (including API status, rate-limit, cache-state, phase-metric,
+and output-equivalence failures) plus scalar aggregate request/cache metrics.
+Raw render conditions, response payloads, repository identifiers, and
+credentials are never written to the results CSV.
 
 During each pair the script polls every routed credential at most every 20 API
 calls and every 5 GraphQL calls, estimates usage between polls, and stops before

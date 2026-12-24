@@ -154,6 +154,22 @@ metric_env <- function() {
   metrics$reads <- metrics$hits <- metrics$misses <- metrics$writes <- 0L
   metrics
 }
+failure_metrics <- function(api_metrics, review_metrics, cache_metrics) {
+  list(
+    all_gh_calls = metric_value(api_metrics, "calls"),
+    all_gh_errors = metric_value(api_metrics, "errors"),
+    all_gh_rate_limits = metric_value(api_metrics, "rate_limits"),
+    expected_404s = metric_value(api_metrics, "not_found"),
+    review_calls = metric_value(review_metrics, "calls"),
+    review_errors = metric_value(review_metrics, "errors"),
+    review_rate_limits = metric_value(review_metrics, "rate_limits"),
+    graphql_cost = metric_value(review_metrics, "graphql_cost"),
+    cache_reads = metric_value(cache_metrics, "reads"),
+    cache_hits = metric_value(cache_metrics, "hits"),
+    cache_misses = metric_value(cache_metrics, "misses"),
+    cache_writes = metric_value(cache_metrics, "writes")
+  )
+}
 
 budget_state <- wait_for_budget(1L)
 snapshot_started <- proc.time()[["elapsed"]]
@@ -267,54 +283,75 @@ measure <- function(method, scenario, pair) {
   )
   if (dir.exists(output_dir)) unlink(output_dir, recursive = TRUE)
   dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+  if (!dir.exists(output_dir)) {
+    benchmark_abort(
+      "benchmark_setup_failure",
+      failure_metrics(api_metrics, pr_metrics, metrics)
+    )
+  }
   render_started <- proc.time()[["elapsed"]]
-  render_failed <- FALSE
-  messages <- tryCatch(
-    capture.output(
-      tryCatch(
-        rmarkdown::render(
-          system.file("report", "package_status_report.Rmd", package = "gh.dash"),
-          output_dir = output_dir, output_file = "index.html", quiet = TRUE,
-          intermediates_dir = output_dir,
-          params = list(token = token_config, packageList = repos,
-                        title = "Benchmark", repo = "benchmark",
-                        qualification_registry_url = registry_file,
-                        pr_activity_days = lookback_days,
-                        pr_review_method = method),
-          envir = new.env()
-        ),
-        error = function(err) {
-          render_failed <<- TRUE
-          NULL
-        }
-      ),
-      type = "message"
+  render_result <- benchmark_capture_report_render(
+    function() rmarkdown::render(
+      system.file("report", "package_status_report.Rmd", package = "gh.dash"),
+      output_dir = output_dir, output_file = "index.html", quiet = TRUE,
+      intermediates_dir = output_dir,
+      params = list(token = token_config, packageList = repos,
+                    title = "Benchmark", repo = "benchmark",
+                    qualification_registry_url = registry_file,
+                    pr_activity_days = lookback_days,
+                    pr_review_method = method),
+      envir = new.env()
     ),
-    error = function(err) {
-      render_failed <<- TRUE
-      character(0)
-    }
+    output_path = file.path(output_dir, "index.html")
   )
-  rendered <- file.exists(file.path(output_dir, "index.html"))
+  messages <- render_result$messages
   unlink(output_dir, recursive = TRUE)
-  if (render_failed || !rendered) {
-    stop("Report render failed; detailed errors were not recorded.", call. = FALSE)
+  if (render_result$failed || !render_result$output_exists) {
+    benchmark_abort(
+      benchmark_render_failure_category(api_metrics, pr_metrics),
+      failure_metrics(api_metrics, pr_metrics, metrics)
+    )
   }
   if (api_metrics$errors > 0L || pr_metrics$errors > 0L ||
       api_metrics$rate_limits > 0L || pr_metrics$rate_limits > 0L) {
-    stop("Benchmark API errors invalidate this render.", call. = FALSE)
+    benchmark_abort(
+      benchmark_render_failure_category(api_metrics, pr_metrics),
+      failure_metrics(api_metrics, pr_metrics, metrics)
+    )
   }
-  phases <- benchmark_parse_phase_metrics(messages)
+  phases <- tryCatch(
+    benchmark_parse_phase_metrics(messages),
+    error = function(err) {
+      benchmark_abort(
+        "phase_metrics_failure",
+        failure_metrics(api_metrics, pr_metrics, metrics)
+      )
+    }
+  )
   quota_probe_seconds <- budget_state$probe_seconds - budget_probe_start
   quota_probe_calls <- budget_state$probe_calls - budget_probe_calls_start
   adjusted_phase <- function(name, elapsed) {
     max(0, elapsed - phase_metrics$quota_probe_seconds[[name]])
   }
-  benchmark_validate_cache_metrics(method, scenario, as.list(metrics), length(expected))
+  cache_error <- tryCatch({
+    benchmark_validate_cache_metrics(
+      method, scenario, as.list(metrics), length(expected)
+    )
+    NULL
+  }, error = identity)
+  if (!is.null(cache_error)) {
+    benchmark_abort(
+      "cache_state_failure",
+      failure_metrics(api_metrics, pr_metrics, metrics)
+    )
+  }
   if (identical(method, "rest")) {
     missing_cache <- expected[!file.exists(expected)]
     if (length(missing_cache)) {
-      stop("REST review cache files could not be verified.", call. = FALSE)
+      benchmark_abort(
+        "cache_state_failure",
+        failure_metrics(api_metrics, pr_metrics, metrics)
+      )
     }
   }
   list(
@@ -374,8 +411,13 @@ safe_measure <- function(method, scenario, pair) {
   tryCatch(
     measure(method, scenario, pair),
     error = function(err) {
-      state <<- benchmark_mark_failed(state, pair, scenario, method, results_file)
-      stop("Benchmark stopped; the failed arm was recorded without private error details.",
+      category <- benchmark_condition_failure_category(err)
+      safe_metrics <- if (inherits(err, "benchmark_failure")) err$metrics else list()
+      state <<- benchmark_mark_failed(
+        state, pair, scenario, method, results_file,
+        failure_category = category, metrics = safe_metrics
+      )
+      stop(paste0("Benchmark stopped; failure category: ", category, "."),
            call. = FALSE)
     }
   )
@@ -400,9 +442,10 @@ run_pair <- function(pair_index) {
   if (length(cached_paths) &&
       (any(!file.exists(cached_paths)))) {
     state <<- benchmark_mark_failed(
-      state, pair_index, "warm", "rest", results_file
+      state, pair_index, "warm", "rest", results_file,
+      failure_category = "cache_state_failure"
     )
-    stop("Cold REST run did not populate the review cache; pair was rejected.",
+    stop("Benchmark stopped; failure category: cache_state_failure.",
          call. = FALSE)
   }
 
@@ -439,8 +482,11 @@ run_pair <- function(pair_index) {
     !any(pair_rows$review_errors > 0L) &&
     !any(pair_rows$review_rate_limits > 0L)
   if (!pair_valid) {
-    state <<- benchmark_fail_pair(state, pair_rows, pair_index, results_file)
-    stop("Benchmark pair failed output-equivalence or API-reliability checks.",
+    state <<- benchmark_fail_pair(
+      state, pair_rows, pair_index, results_file,
+      failure_category = "output_equivalence_failure"
+    )
+    stop("Benchmark stopped; failure category: output_equivalence_failure.",
          call. = FALSE)
   }
   state <<- benchmark_save_pair(state, pair_rows, pair_index, results_file)
