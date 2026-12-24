@@ -181,6 +181,13 @@ credentials are never written to the results CSV. Quota failures distinguish
 rows include only numeric core/GraphQL remaining and required thresholds, plus
 an HTTP status code for a failed rate-limit probe.
 
+When a report GraphQL response omits `rateLimit.cost` (for example, the regular
+issue-count query), the benchmark immediately refreshes quota for all routed
+credentials. It continues only when core reserve and GraphQL reserve plus
+request headroom remain available; failed probes and insufficient quota stop
+with sanitized categories and numeric observations. The report query itself is
+unchanged.
+
 During each pair the script polls every routed credential at most every 20 API
 calls and every 5 GraphQL calls, estimates usage between polls, and stops before
 the next request when the remaining quota approaches the 1,000 REST or 250

@@ -138,7 +138,12 @@ benchmark_read_quota <- function(tokens, request) {
   )
 }
 
-benchmark_apply_quota_snapshot <- function(guard, snapshot, initial = FALSE) {
+benchmark_apply_quota_snapshot <- function(
+  guard,
+  snapshot,
+  initial = FALSE,
+  preserve_graphql_headroom = FALSE
+) {
   if (!is.list(snapshot) || !identical(snapshot$tokens, guard$tokens) ||
       !is.numeric(snapshot$core) || length(snapshot$core) != length(guard$tokens) ||
       !is.numeric(snapshot$graphql) ||
@@ -148,9 +153,17 @@ benchmark_apply_quota_snapshot <- function(guard, snapshot, initial = FALSE) {
     stop(benchmark_quota_failure("quota_probe_failure"))
   }
   threshold_core <- if (initial) guard$minimum_core else guard$core_reserve
-  threshold_graphql <- if (initial) guard$minimum_graphql else guard$graphql_reserve
+  threshold_graphql <- if (initial) {
+    guard$minimum_graphql
+  } else {
+    guard$graphql_reserve +
+      if (preserve_graphql_headroom) guard$graphql_request_headroom else 0
+  }
   if (any(snapshot$core < threshold_core) ||
-      any(snapshot$graphql < threshold_graphql)) {
+      any(snapshot$graphql < threshold_graphql) ||
+      (preserve_graphql_headroom &&
+       (any(snapshot$core <= threshold_core) ||
+        any(snapshot$graphql <= threshold_graphql)))) {
     stop(benchmark_quota_failure("quota_reserve_reached", list(
       quota_core_remaining = min(snapshot$core),
       quota_graphql_remaining = min(snapshot$graphql),
@@ -165,11 +178,18 @@ benchmark_apply_quota_snapshot <- function(guard, snapshot, initial = FALSE) {
   invisible(guard)
 }
 
-benchmark_refresh_quota <- function(guard, request, initial = FALSE) {
+benchmark_refresh_quota <- function(
+  guard,
+  request,
+  initial = FALSE,
+  preserve_graphql_headroom = FALSE
+) {
   snapshot <- benchmark_read_quota(guard$tokens, request)
   benchmark_record_quota_probe(guard, snapshot$probe_seconds)
   guard$probe_calls <- guard$probe_calls + snapshot$probe_calls
-  benchmark_apply_quota_snapshot(guard, snapshot, initial)
+  benchmark_apply_quota_snapshot(
+    guard, snapshot, initial, preserve_graphql_headroom
+  )
 }
 
 benchmark_wait_for_quota <- function(
@@ -646,21 +666,24 @@ checked_request <- function(request, metrics, budget = NULL) {
     }
     quota_status <- benchmark_quota_after_request(budget, endpoint, result)
     if (identical(quota_status, "cost_unavailable")) {
-      metrics$errors <- metrics$errors + 1L
-      benchmark_record_quota_failure(
-        metrics, "graphql_cost_unavailable", list(
-          quota_core_remaining = budget$core_remaining,
-          quota_graphql_remaining = budget$graphql_remaining,
-          quota_core_required = budget$core_reserve,
-          quota_graphql_required = budget$graphql_reserve
-        )
+      tryCatch(
+        benchmark_refresh_quota(
+          budget, request, preserve_graphql_headroom = TRUE
+        ),
+        error = function(err) {
+          metrics$errors <- metrics$errors + 1L
+          category <- benchmark_quota_failure_category(err)
+          if (is.null(category)) category <- "quota_guard_failure"
+          observations <- if (inherits(err, "benchmark_quota_failure")) {
+            err$observations
+          } else {
+            list()
+          }
+          benchmark_record_quota_failure(metrics, category, observations)
+          stop(benchmark_quota_failure(category, observations))
+        }
       )
-      stop(benchmark_quota_failure("graphql_cost_unavailable", list(
-        quota_core_remaining = budget$core_remaining,
-        quota_graphql_remaining = budget$graphql_remaining,
-        quota_core_required = budget$core_reserve,
-        quota_graphql_required = budget$graphql_reserve
-      )))
+      return(result)
     }
     if (identical(quota_status, "reserve_reached")) {
       metrics$errors <- metrics$errors + 1L

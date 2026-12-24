@@ -215,7 +215,7 @@ test_that("quota guard stops before crossing reserves and sanitizes probe failur
   expect_identical(missing_quota$category, "quota_probe_failure")
 })
 
-test_that("quota guard fails closed without GraphQL cost and for unrouted tokens", {
+test_that("quota guard refreshes quota when GraphQL cost is not returned", {
   skip_if_not(file.exists(guard_file))
   source(guard_file, local = TRUE)
   request <- function(endpoint, ..., .token) {
@@ -231,17 +231,112 @@ test_that("quota guard fails closed without GraphQL cost and for unrouted tokens
   metrics$calls <- metrics$errors <- metrics$not_found <- 0L
   wrapped <- checked_request(request, metrics, guard)
   expect_error(wrapped("GET /api", .token = "other-token"), "Unrecognized API")
-  cost_error <- tryCatch(
-    wrapped("POST /graphql", .token = "known-token"),
-    error = identity
-  )
-  expect_identical(cost_error$category, "graphql_cost_unavailable")
-  expect_equal(metrics$errors, 2L)
+  result <- wrapped("POST /graphql", .token = "known-token")
+  expect_identical(result, list(data = list()))
+  expect_equal(metrics$errors, 1L)
   expect_identical(
     metrics$failure_categories,
-    c("unrecognized_token_route", "graphql_cost_unavailable")
+    "unrecognized_token_route"
   )
-  expect_true(isTRUE(metrics$graphql_cost_unavailable))
+  expect_equal(guard$probe_calls, 2L)
+  expect_equal(guard$graphql_remaining, 1000)
+})
+
+test_that("issue-count GraphQL calls without cost refresh quota safely", {
+  skip_if_not(file.exists(guard_file))
+  source(guard_file, local = TRUE)
+
+  run_issue_count <- function(request) {
+    guard <- benchmark_new_quota_guard("fixture-token", request)
+    metrics <- new.env(parent = emptyenv())
+    metrics$calls <- metrics$errors <- metrics$not_found <-
+      metrics$rate_limits <- 0L
+    result <- testthat::with_mocked_bindings(
+      tryCatch(
+        gh.dash:::fetch_issue_counts("fixture-org", "fixture-repo", "fixture-token"),
+        error = identity
+      ),
+      .package = "gh",
+      gh = checked_request(request, metrics, guard)
+    )
+    list(result = result, guard = guard, metrics = metrics)
+  }
+
+  quota_probes <- 0L
+  query_text <- NULL
+  success <- run_issue_count(function(endpoint, ..., .token) {
+    if (identical(endpoint, "GET /rate_limit")) {
+      quota_probes <<- quota_probes + 1L
+      return(list(resources = list(
+        core = list(remaining = 5000L),
+        graphql = list(remaining = 1000L)
+      )))
+    }
+    args <- list(...)
+    query_text <<- args$query
+    list(data = list(
+      open_total = list(issueCount = 3L),
+      closed_total = list(issueCount = 4L),
+      o90 = list(issueCount = 5L),
+      c90 = list(issueCount = 6L)
+    ))
+  })
+  expect_identical(success$result$issues_snapshot, list(open = 3L, closed = 4L))
+  expect_identical(success$result$issues_90day, list(opened = 5L, closed = 6L))
+  expect_false(grepl("rateLimit", query_text, fixed = TRUE))
+  expect_equal(quota_probes, 2L)
+  expect_equal(success$metrics$calls, 1L)
+  expect_equal(success$metrics$errors, 0L)
+  expect_equal(success$guard$graphql_remaining, 1000)
+
+  reserve_probes <- 0L
+  reserve <- run_issue_count(function(endpoint, ..., .token) {
+    if (identical(endpoint, "GET /rate_limit")) {
+      reserve_probes <<- reserve_probes + 1L
+      return(list(resources = list(
+        core = list(remaining = 5000L),
+        graphql = list(remaining = if (reserve_probes == 1L) 1000L else 750L)
+      )))
+    }
+    list(data = list(
+      open_total = list(issueCount = 1L),
+      closed_total = list(issueCount = 2L),
+      o90 = list(issueCount = 3L),
+      c90 = list(issueCount = 4L)
+    ))
+  })
+  expect_identical(reserve$result$category, "quota_reserve_reached")
+  expect_equal(reserve$result$observations$quota_graphql_remaining, 750)
+  expect_equal(reserve$result$observations$quota_graphql_required, 750)
+  expect_equal(reserve$metrics$calls, 1L)
+  expect_equal(reserve$metrics$errors, 1L)
+
+  probe_count <- 0L
+  probe_failure <- run_issue_count(function(endpoint, ..., .token) {
+    if (identical(endpoint, "GET /rate_limit")) {
+      probe_count <<- probe_count + 1L
+      if (probe_count > 1L) {
+        stop(structure(
+          list(message = "private token and URL"),
+          class = c("http_error_403", "error", "condition")
+        ))
+      }
+      return(list(resources = list(
+        core = list(remaining = 5000L),
+        graphql = list(remaining = 1000L)
+      )))
+    }
+    list(data = list(
+      open_total = list(issueCount = 1L),
+      closed_total = list(issueCount = 2L),
+      o90 = list(issueCount = 3L),
+      c90 = list(issueCount = 4L)
+    ))
+  })
+  expect_identical(probe_failure$result$category, "quota_probe_failure")
+  expect_equal(probe_failure$result$observations$quota_probe_http_status, 403)
+  expect_false(grepl("private", conditionMessage(probe_failure$result), fixed = TRUE))
+  expect_equal(probe_failure$metrics$errors, 1L)
 })
 
 test_that("quota guard stops before GraphQL point reserve is crossed", {
