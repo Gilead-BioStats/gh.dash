@@ -18,6 +18,19 @@ The {gh.dash} package includes reusable GitHub Actions workflows that automate r
 
 One workflow keeps the hosted reports current:
 - `render-package-status-report.yaml` handles pushes to main and dev, pull requests, manual workflow_dispatch runs, and a nightly scheduled run at 05:00 UTC. Each job calls the reusable workflow in render-report-reusable.yaml, passing the branch-specific ref and output directory. Main publishes to the root of GitHub Pages, dev publishes to the dev/ subdirectory, and pull requests publish to pr/<number>/ while also posting a comment that links to the preview site. The scheduled run refreshes both environments even when there are no new commits during the day.
+
+### Refresh a hosted report manually
+
+With write access, open **Actions** → **render-package-status-report** → **Run workflow**. Select the `dev` workflow branch, choose `main` or `dev` as the **target**, and run it. The target selects which branch is checked out for rendering: `main` updates the root report and `dev` updates `/dev/`. This generates a fresh report; the GitHub-generated `pages-build-deployment` workflow only publishes the existing Pages source.
+
+Alternatively, run:
+
+```sh
+gh workflow run render-package-status-report.yaml --ref dev -f target=main
+```
+
+Replace `main` with `dev` to refresh the development report. Check the report workflow and the subsequent Pages build and deployment before relying on the published result. GitHub [documents](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site#troubleshooting-publishing-from-a-branch) that commits pushed using `GITHUB_TOKEN` do not trigger a Pages build, so a successful report run alone does not guarantee that the site was updated.
+
 ## Running a Single Report
 
 Use `render_dash()` to generate a local HTML report from an R session:
