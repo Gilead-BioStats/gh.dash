@@ -19,7 +19,7 @@ The {gh.dash} package includes reusable GitHub Actions workflows that automate r
 One workflow keeps the hosted reports current:
 - `render-package-status-report.yaml` handles pushes to main and dev, pull requests, manual workflow_dispatch runs, and a nightly scheduled run at 05:00 UTC. Each job calls the reusable workflow in render-report-reusable.yaml, passing the branch-specific ref and output directory. Main publishes to the root of GitHub Pages, dev publishes to the dev/ subdirectory, and pull requests publish to pr/<number>/ while also posting a comment that links to the preview site. The scheduled run refreshes both environments even when there are no new commits during the day.
 
-The gh.dash hosted report links to both the [report rendering workflow runs](https://github.com/Gilead-BioStats/gh.dash/actions/workflows/render-package-status-report.yaml), which publish output to `gh-pages`, and the [GitHub Pages build and deployment runs](https://github.com/Gilead-BioStats/gh.dash/actions/workflows/pages/pages-build-deployment) for the site. Users with access can inspect the runs or start a manual report refresh from the rendering workflow.
+Hosted reports link to the calling repository's Actions page and its GitHub Pages build and deployment runs. Users with access can inspect the runs or start a manual report refresh from the appropriate rendering workflow.
 ## Running a Single Report
 
 Use `render_dash()` to generate a local HTML report from an R session:

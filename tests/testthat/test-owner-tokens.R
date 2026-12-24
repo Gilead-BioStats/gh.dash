@@ -154,7 +154,7 @@ test_that("rendering routes release prefetch and all report sections by owner", 
   }
 })
 
-test_that("hosted gh.dash report links to its publishing and Pages workflows", {
+test_that("hosted reports link to the calling repository's Actions and Pages", {
   skip_if_not_installed("rmarkdown")
   skip_if_not(rmarkdown::pandoc_available())
   output_dir <- tempfile()
@@ -171,16 +171,23 @@ test_that("hosted gh.dash report links to its publishing and Pages workflows", {
     )
     paste(readLines(path, warn = FALSE), collapse = "\n")
   }
-  report_link <- 'href="https://github.com/Gilead-BioStats/gh.dash/actions/workflows/render-package-status-report.yaml"'
-  pages_link <- 'href="https://github.com/Gilead-BioStats/gh.dash/actions/workflows/pages/pages-build-deployment"'
-  hosted <- render_for_repo("Gilead-BioStats/gh.dash")
-  expect_match(hosted, report_link, fixed = TRUE)
-  expect_match(hosted, "Report rendering workflow runs", fixed = TRUE)
-  expect_match(hosted, pages_link, fixed = TRUE)
-  expect_match(hosted, "GitHub Pages build and deployment runs", fixed = TRUE)
-  other <- render_for_repo("other/dashboard")
-  expect_false(grepl(report_link, other, fixed = TRUE))
-  expect_false(grepl(pages_link, other, fixed = TRUE))
+  for (repo in c("Gilead-BioStats/gh.dash", "other/dashboard")) {
+    html <- render_for_repo(repo)
+    actions <- paste0("https://github.com/", repo, "/actions")
+    expect_match(html, paste0('href="', actions, '"'), fixed = TRUE)
+    expect_match(
+      html,
+      paste0('href="', actions, '/workflows/pages/pages-build-deployment"'),
+      fixed = TRUE
+    )
+    expect_match(html, "Repository Actions", fixed = TRUE)
+    expect_match(html, "GitHub Pages build and deployment runs", fixed = TRUE)
+  }
+  invalid <- render_for_repo("other/dashboard?next=evil")
+  expect_false(grepl("Repository Actions", invalid, fixed = TRUE))
+  expect_false(grepl("GitHub Pages build and deployment runs", invalid, fixed = TRUE))
+  local <- render_for_repo("gh.dash")
+  expect_false(grepl("Repository Actions", local, fixed = TRUE))
 })
 
 test_that("render_dash accepts owner tokens and uses the default for the registry", {
