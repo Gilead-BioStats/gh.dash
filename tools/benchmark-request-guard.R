@@ -506,6 +506,51 @@ benchmark_snapshot_condition <- function(category) {
   )
 }
 
+benchmark_endpoint_category <- function(endpoint) {
+  if (!is.character(endpoint) || length(endpoint) != 1L || is.na(endpoint)) {
+    return("other_api")
+  }
+  if (identical(endpoint, "POST /graphql")) return("graphql")
+  if (identical(endpoint, "GET /rate_limit")) return("rate_limit_probe")
+  if (identical(
+    endpoint,
+    "GET /repos/{owner}/{repo}/compare/{base}...{head}"
+  )) return("branch_comparison")
+  if (grepl(
+    "(^|/)repos/[^/]+/[^/]+/releases/assets/[^/?]+(?:\\?[^ ]*)?$",
+    endpoint, perl = TRUE
+  )) return("release_asset_download")
+  if (identical(endpoint, "GET /repos/{owner}/{repo}")) {
+    return("repository_metadata")
+  }
+  if (identical(endpoint, "GET /repos/{owner}/{repo}/releases")) {
+    return("releases")
+  }
+  if (identical(endpoint, "GET /repos/{owner}/{repo}/milestones")) {
+    return("milestones")
+  }
+  if (identical(endpoint, "GET /repos/{owner}/{repo}/pulls")) {
+    return("open_pull_requests")
+  }
+  if (identical(
+    endpoint,
+    "GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews"
+  )) return("pull_request_reviews")
+  if (identical(endpoint, "GET /repos/{owner}/{repo}/git/trees/{ref}")) {
+    return("repository_tree")
+  }
+  if (identical(endpoint, "GET /repos/{owner}/{repo}/contents/{path}")) {
+    return("repository_contents")
+  }
+  "other_api"
+}
+
+benchmark_expected_404_endpoint <- function(endpoint) {
+  benchmark_endpoint_category(endpoint) %in% c(
+    "branch_comparison", "release_asset_download"
+  )
+}
+
 benchmark_record_snapshot_category <- function(metrics, category) {
   allowed <- c(
     "http_401", "http_403", "http_404", "unrecognized_token_route",
@@ -635,6 +680,7 @@ checked_request <- function(request, metrics, budget = NULL) {
       }
       is_404 <- inherits(err, "http_error_404") ||
         (inherits(err, c("gh_error", "github_error")) && gh.dash:::has_status_code(err, 404))
+      endpoint_category <- benchmark_endpoint_category(endpoint)
       if (isTRUE(metrics$snapshot_mode)) {
         metrics$errors <- metrics$errors + 1L
         category <- benchmark_snapshot_category(err)
@@ -642,9 +688,12 @@ checked_request <- function(request, metrics, budget = NULL) {
         benchmark_record_api_failure_category(metrics, category)
         stop(benchmark_snapshot_condition(category))
       }
-      if (is_404 && identical(endpoint, "GET /repos/{owner}/{repo}/compare/{base}...{head}")) {
+      if (is_404 && benchmark_expected_404_endpoint(endpoint)) {
         metrics$not_found <- metrics$not_found + 1L
         stop(err)
+      }
+      if (is_404) {
+        metrics$failure_endpoint_category <- endpoint_category
       }
       metrics$errors <- metrics$errors + 1L
       benchmark_record_api_failure_category(

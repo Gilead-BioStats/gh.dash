@@ -179,7 +179,11 @@ credentials are never written to the results CSV. Quota failures distinguish
 `quota_reserve_reached`, `quota_probe_failure`,
 `graphql_cost_unavailable`, and `quota_guard_failure`; where available, failed
 rows include only numeric core/GraphQL remaining and required thresholds, plus
-an HTTP status code for a failed rate-limit probe.
+an HTTP status code for a failed rate-limit probe. A 404 is considered expected
+only for the optional branch comparison (`main...dev`) and optional coverage
+release-asset download. Other 404s remain fatal; their result row includes a
+fixed endpoint category (for example, `repository_tree` or
+`pull_request_reviews`), never the URL, repository, or path.
 
 When a report GraphQL response omits `rateLimit.cost` (for example, the regular
 issue-count query), the benchmark immediately refreshes quota for all routed

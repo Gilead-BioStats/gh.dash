@@ -182,7 +182,10 @@ failure_metrics <- function(api_metrics, review_metrics, cache_metrics) {
     ),
     quota_probe_http_status = metric_value(
       api_metrics, "quota_probe_http_status", NA_real_
-    )
+    ),
+    failure_endpoint_category = if (
+      is.null(api_metrics$failure_endpoint_category)
+    ) "" else api_metrics$failure_endpoint_category
   )
 }
 

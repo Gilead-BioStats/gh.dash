@@ -14,11 +14,106 @@ test_that("benchmark guard rejects GraphQL errors and unexpected 404s", {
   }, metrics)
   expect_error(missing("GET /repos/{owner}/{repo}"), "incomplete report discarded")
   expect_equal(metrics$errors, 2L)
+  expect_identical(metrics$failure_endpoint_category, "repository_metadata")
   expect_error(missing("GET /repos/{owner}/{repo}/compare/{base}...{head}"), class = "http_error_404")
   expect_equal(metrics$not_found, 1L)
   expect_equal(metrics$errors, 2L)
   expect_identical(checked_request(function(...) list(data = list()), metrics)("POST /graphql"),
                    list(data = list()))
+})
+
+test_that("only explicitly optional 404 endpoints are exempted", {
+  skip_if_not(file.exists(guard_file))
+  source(guard_file, local = TRUE)
+  missing_request <- function(...) {
+    stop(structure(
+      list(message = "private repository and path"),
+      class = c("http_error_404", "error", "condition")
+    ))
+  }
+  metrics <- new.env(parent = emptyenv())
+  metrics$calls <- metrics$errors <- metrics$not_found <- metrics$rate_limits <- 0L
+  guarded <- checked_request(missing_request, metrics)
+  endpoints <- c(
+    "GET /repos/{owner}/{repo}",
+    "GET /repos/{owner}/{repo}/releases",
+    "GET /repos/{owner}/{repo}/milestones",
+    "GET /repos/{owner}/{repo}/pulls",
+    "GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews",
+    "GET /repos/{owner}/{repo}/git/trees/{ref}",
+    "GET /repos/{owner}/{repo}/contents/{path}",
+    "POST /graphql"
+  )
+  categories <- c(
+    "repository_metadata", "releases", "milestones", "open_pull_requests",
+    "pull_request_reviews", "repository_tree", "repository_contents", "graphql"
+  )
+  for (i in seq_along(endpoints)) {
+    expect_error(guarded(endpoints[[i]]), "incomplete report discarded")
+    expect_identical(metrics$failure_endpoint_category, categories[[i]])
+  }
+  expect_equal(metrics$errors, length(endpoints))
+  expect_equal(metrics$not_found, 0L)
+
+  tree_error <- testthat::with_mocked_bindings(
+    tryCatch(
+      gh.dash:::fetch_repo_git_tree(
+        "private-owner", "private-repo", "main", "fixture-token"
+      ),
+      error = identity
+    ),
+    .package = "gh",
+    gh = checked_request(missing_request, metrics)
+  )
+  expect_match(conditionMessage(tree_error), "incomplete report discarded")
+  expect_identical(metrics$failure_endpoint_category, "repository_tree")
+  contents_error <- testthat::with_mocked_bindings(
+    tryCatch(
+      gh.dash:::fetch_repo_file_content(
+        "private-owner", "private-repo", "tests/testthat/test.R",
+        "main", "fixture-token"
+      ),
+      error = identity
+    ),
+    .package = "gh",
+    gh = checked_request(missing_request, metrics)
+  )
+  expect_match(conditionMessage(contents_error), "incomplete report discarded")
+  expect_identical(metrics$failure_endpoint_category, "repository_contents")
+
+  branch <- testthat::with_mocked_bindings(
+    gh.dash:::fetch_branch_comparison(
+      "private-owner", "private-repo", "main", "dev", "fixture-token"
+    ),
+    .package = "gh",
+    gh = checked_request(missing_request, metrics)
+  )
+  asset_url <- paste0(
+    "https://api.github.com/repos/private-owner/private-repo/",
+    "releases/assets/98765"
+  )
+  asset <- testthat::with_mocked_bindings(
+    gh.dash:::fetch_release_asset_content(asset_url, "fixture-token"),
+    .package = "gh",
+    gh = checked_request(missing_request, metrics)
+  )
+  expect_null(branch)
+  expect_null(asset)
+  expect_equal(metrics$not_found, 2L)
+  expect_equal(metrics$errors, length(endpoints) + 2L)
+  expect_identical(metrics$failure_endpoint_category, "repository_contents")
+  expect_identical(
+    benchmark_endpoint_category(
+      "GET /repos/{owner}/{repo}/compare/{base}...{head}"
+    ),
+    "branch_comparison"
+  )
+  expect_identical(
+    benchmark_endpoint_category(asset_url),
+    "release_asset_download"
+  )
+  expect_true(benchmark_expected_404_endpoint(asset_url))
+  expect_false(benchmark_expected_404_endpoint(endpoints[[7L]]))
 })
 
 test_that("snapshot aborts on suppressed-looking PR listing failures, including later pages", {

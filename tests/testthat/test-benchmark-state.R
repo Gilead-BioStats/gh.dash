@@ -47,6 +47,7 @@ test_that("failed benchmark checkpoints cannot be resumed", {
       metrics = list(
         all_gh_calls = 7L, quota_core_remaining = 912L,
         quota_probe_http_status = 403L,
+        failure_endpoint_category = "repository_tree",
         secret_payload = "must not persist"
       )
     )
@@ -55,10 +56,27 @@ test_that("failed benchmark checkpoints cannot be resumed", {
     expect_equal(failure$all_gh_calls, 7)
     expect_equal(failure$quota_core_remaining, 912)
     expect_equal(failure$quota_probe_http_status, 403)
+    expect_identical(failure$failure_endpoint_category, "repository_tree")
     expect_false("secret_payload" %in% names(failure))
     expect_error(benchmark_load_state(results, "settings", TRUE),
                  "complete or failed")
     expect_identical(state$status, "failed")
+
+    unsafe_results <- file.path(state_dir, "unsafe.csv")
+    unsafe_state <- benchmark_new_state("settings", "snapshot", "run-2")
+    benchmark_mark_failed(
+      unsafe_state, 1L, "cold", "rest", unsafe_results,
+      failure_category = "http_404",
+      metrics = list(
+        failure_endpoint_category =
+          "https://api.github.com/repos/private/repo/contents/secret"
+      )
+    )
+    unsafe_row <- utils::read.csv(unsafe_results, stringsAsFactors = FALSE)
+    expect_true(is.na(unsafe_row$failure_endpoint_category))
+    expect_false(any(grepl(
+      "private|secret", readLines(unsafe_results), perl = TRUE
+    )))
   })
 })
 

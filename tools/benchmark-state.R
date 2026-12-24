@@ -123,6 +123,7 @@ benchmark_write_results <- function(state, results_path) {
   results <- do.call(rbind, rows)
   allowed_columns <- c(
     "run_id", "pair", "cache_condition", "method", "status", "failure_category",
+    "failure_endpoint_category",
     "render_seconds", "release_prefetch_seconds", "status_seconds", "pr_seconds",
     "quality_seconds", "all_gh_calls", "all_gh_errors", "all_gh_rate_limits",
     "expected_404s", "review_calls", "review_errors", "review_rate_limits",
@@ -223,6 +224,25 @@ benchmark_normalize_failure_category <- function(category) {
   }
 }
 
+benchmark_state_endpoint_category_values <- function() {
+  c(
+    "graphql", "rate_limit_probe", "branch_comparison",
+    "release_asset_download", "repository_metadata", "releases",
+    "milestones", "open_pull_requests", "pull_request_reviews",
+    "repository_tree", "repository_contents", "other_api"
+  )
+}
+
+benchmark_normalize_endpoint_category <- function(category) {
+  if (is.character(category) && length(category) == 1L &&
+      !is.na(category) &&
+      category %in% benchmark_state_endpoint_category_values()) {
+    category
+  } else {
+    ""
+  }
+}
+
 benchmark_abort <- function(category, metrics = list()) {
   category <- benchmark_normalize_failure_category(category)
   if (!is.list(metrics)) metrics <- list()
@@ -282,6 +302,9 @@ benchmark_mark_failed <- function(
     method = method,
     status = "failed",
     failure_category = benchmark_normalize_failure_category(failure_category),
+    failure_endpoint_category = benchmark_normalize_endpoint_category(
+      if (is.list(metrics)) metrics$failure_endpoint_category else NULL
+    ),
     as.data.frame(safe_metrics, stringsAsFactors = FALSE),
     stringsAsFactors = FALSE
   )
