@@ -116,6 +116,8 @@ benchmark_write_results <- function(state, results_path) {
     "quality_seconds", "all_gh_calls", "all_gh_errors", "all_gh_rate_limits",
     "expected_404s", "review_calls", "review_errors", "review_rate_limits",
     "graphql_cost", "snapshot_gh_calls", "snapshot_seconds",
+    "snapshot_quota_probe_calls", "snapshot_quota_probe_seconds",
+    "quota_probe_calls", "quota_probe_seconds",
     "cache_entries_expected", "cache_reads", "cache_hits",
     "cache_misses", "cache_writes", "repository_count", "pull_request_count",
     "lookback_days", "owner_token_repository_count", "source_revision", "os",

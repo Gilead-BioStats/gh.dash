@@ -55,8 +55,17 @@ tabs <- as.character(unlist(params$tabs, use.names = FALSE))
 
 timed_phase <- function(label, expr) {
   started <- proc.time()[["elapsed"]]
-  on.exit(cat(sprintf("Report phase %s: %.3f seconds\n",
-                      label, proc.time()[["elapsed"]] - started), file = stderr()))
+  phase_metrics <- getOption("gh.dash.benchmark_phase_metrics")
+  previous_phase <- NULL
+  if (is.environment(phase_metrics)) {
+    previous_phase <- phase_metrics$current
+    phase_metrics$current <- label
+  }
+  on.exit({
+    if (is.environment(phase_metrics)) phase_metrics$current <- previous_phase
+    cat(sprintf("Report phase %s: %.3f seconds\n",
+                label, proc.time()[["elapsed"]] - started), file = stderr())
+  })
   force(expr)
 }
 

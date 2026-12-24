@@ -113,25 +113,12 @@ credential_tokens <- unique(vapply(repos, function(slug) {
   parts <- gh.dash:::split_repo_slug(slug)
   route_token(parts$owner)
 }, character(1)))
-wait_for_budget <- function() {
-  min_core <- 4500L
-  min_graphql <- 1000L
-  for (credential in credential_tokens) {
-    budget <- request("GET /rate_limit", .token = credential)$resources
-    core_remaining <- budget$core$remaining
-    graphql_remaining <- budget$graphql$remaining
-    if (length(core_remaining) != 1L || is.na(core_remaining) ||
-        core_remaining < min_core || length(graphql_remaining) != 1L ||
-        is.na(graphql_remaining) || graphql_remaining < min_graphql) {
-      stop(paste0(
-        "Insufficient or unknown API budget for a complete benchmark pair ",
-        "(requires at least 4500 REST and 1000 GraphQL quota units per credential). ",
-        "Completed pairs are checkpointed; retry with --resume after quota replenishes."
-      ), call. = FALSE)
-    }
-  }
-  invisible(NULL)
-}
+wait_for_budget <- function() benchmark_new_quota_guard(
+  credential_tokens, request,
+  minimum_core = 4500L, minimum_graphql = 1000L,
+  core_reserve = 1000L, graphql_reserve = 250L,
+  rest_check_every = 20L, graphql_check_every = 5L
+)
 
 metric_value <- function(metrics, name, default = 0L) {
   value <- metrics[[name]]
@@ -144,10 +131,11 @@ metric_env <- function() {
   metrics
 }
 
-wait_for_budget()
+budget_state <- wait_for_budget()
 snapshot_started <- proc.time()[["elapsed"]]
 snapshot <- guarded_pull_snapshot(
-  repos, token_config, fetch_pulls, request, lookback_days, route_token
+  repos, token_config, fetch_pulls, request, lookback_days, route_token,
+  budget_state
 )
 frozen_pulls <- snapshot$pulls
 snapshot_signature <- benchmark_hash(frozen_pulls)
@@ -183,7 +171,18 @@ measure <- function(method, scenario, pair) {
   metrics <- metric_env()
   api_metrics <- metric_env()
   pr_metrics <- metric_env()
-  old <- options(gh.dash.pr_metrics = pr_metrics)
+  phase_metrics <- new.env(parent = emptyenv())
+  phase_metrics$current <- NULL
+  phase_metrics$quota_probe_seconds <- setNames(
+    rep(0, 4L),
+    c("release prefetch", "repository status", "PR activity", "quality")
+  )
+  budget_probe_start <- budget_state$probe_seconds
+  budget_probe_calls_start <- budget_state$probe_calls
+  old <- options(
+    gh.dash.pr_metrics = pr_metrics,
+    gh.dash.benchmark_phase_metrics = phase_metrics
+  )
   on.exit(options(old), add = TRUE)
   captured <- new.env(parent = emptyenv())
   cache <- cache_dir(pair)
@@ -192,7 +191,7 @@ measure <- function(method, scenario, pair) {
   original_read_cache <- gh.dash:::read_pr_review_cache
   original_write_cache <- gh.dash:::write_pr_review_cache
   testthat::local_mocked_bindings(
-    gh = checked_request(request, api_metrics),
+    gh = checked_request(request, api_metrics, budget_state),
     .package = "gh"
   )
   testthat::local_mocked_bindings(
@@ -282,6 +281,11 @@ measure <- function(method, scenario, pair) {
     stop("Benchmark API errors invalidate this render.", call. = FALSE)
   }
   phases <- benchmark_parse_phase_metrics(messages)
+  quota_probe_seconds <- budget_state$probe_seconds - budget_probe_start
+  quota_probe_calls <- budget_state$probe_calls - budget_probe_calls_start
+  adjusted_phase <- function(name, elapsed) {
+    max(0, elapsed - phase_metrics$quota_probe_seconds[[name]])
+  }
   benchmark_validate_cache_metrics(method, scenario, as.list(metrics), length(expected))
   if (identical(method, "rest")) {
     missing_cache <- expected[!file.exists(expected)]
@@ -293,11 +297,14 @@ measure <- function(method, scenario, pair) {
     row = data.frame(
       run_id = state$run_id, pair = as.integer(pair),
       cache_condition = scenario, method = method, status = "completed",
-      render_seconds = proc.time()[["elapsed"]] - render_started,
-      release_prefetch_seconds = as.numeric(phases[["release prefetch"]]),
-      status_seconds = captured$status_seconds,
-      pr_seconds = captured$pr_seconds,
-      quality_seconds = captured$quality_seconds,
+      render_seconds = max(0, proc.time()[["elapsed"]] - render_started -
+                             quota_probe_seconds),
+      release_prefetch_seconds = adjusted_phase(
+        "release prefetch", as.numeric(phases[["release prefetch"]])
+      ),
+      status_seconds = adjusted_phase("repository status", captured$status_seconds),
+      pr_seconds = adjusted_phase("PR activity", captured$pr_seconds),
+      quality_seconds = adjusted_phase("quality", captured$quality_seconds),
       all_gh_calls = api_metrics$calls,
       all_gh_errors = api_metrics$errors,
       all_gh_rate_limits = api_metrics$rate_limits,
@@ -318,6 +325,10 @@ measure <- function(method, scenario, pair) {
       r_version = metadata$r_version, gh_version = metadata$gh_version,
       rmarkdown_version = metadata$rmarkdown_version,
       workload_revision = workload_revision,
+      snapshot_quota_probe_calls = snapshot$quota_probe_calls,
+      snapshot_quota_probe_seconds = snapshot$quota_probe_seconds,
+      quota_probe_calls = quota_probe_calls,
+      quota_probe_seconds = quota_probe_seconds,
       equal_prs = NA, equal_status = NA, equal_quality = NA,
       same_cache_state_prs = NA, same_cache_state_status = NA,
       same_cache_state_quality = NA, all_outputs_equal = NA,
@@ -416,7 +427,7 @@ run_pair <- function(pair_index) {
 }
 
 for (pair_index in seq.int(state$completed_pairs + 1L, pairs)) {
-  wait_for_budget()
+  budget_state <- wait_for_budget()
   run_pair(pair_index)
 }
 
