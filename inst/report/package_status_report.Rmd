@@ -667,21 +667,12 @@ render_pr_activity_table <- function(df, days) {
     pending_count <- df$prs_pending_review[[i]]
     pending_repos <- df$pending_review_repos[[i]]
     since_date <- format(Sys.Date() - days, "%Y-%m-%d")
-    base_url <- paste0(
-      "https://github.com/pulls?q=is:open+is:pr+review-requested:",
-      utils::URLencode(df$user[[i]], reserved = FALSE),
-      "+updated:>=", since_date
+    full_url <- gh.dash:::build_pr_activity_search_url(
+      user = df$user[[i]],
+      since_date = since_date,
+      type = "review-requested",
+      repos = pending_repos
     )
-    if (length(pending_repos) > 0) {
-      repo_qs <- paste0("+repo:", pending_repos, collapse = "")
-      full_url <- if (nchar(paste0(base_url, repo_qs)) <= 2000L) {
-        paste0(base_url, repo_qs)
-      } else {
-        base_url
-      }
-    } else {
-      full_url <- base_url
-    }
     tooltip_text <- paste(pending_repos, collapse = "\n")
     pending_aria <- if (length(pending_repos) > 0) {
       paste0(pending_count, " PR(s) pending review in: ", paste(pending_repos, collapse = ", "))
@@ -706,22 +697,12 @@ render_pr_activity_table <- function(df, days) {
     active_count <- suppressWarnings(as.integer(df$prs_opened_active[[i]]))
     if (is.na(active_count)) active_count <- 0L
     active_repos <- df$opened_active_repos[[i]]
-    active_base_url <- paste0(
-      "https://github.com/pulls?q=is:open+is:pr+author:",
-      utils::URLencode(df$user[[i]], reserved = FALSE),
-      "+created:>=",
-      since_date
+    active_full_url <- gh.dash:::build_pr_activity_search_url(
+      user = df$user[[i]],
+      since_date = since_date,
+      type = "author",
+      repos = active_repos
     )
-    if (length(active_repos) > 0) {
-      active_repo_qs <- paste0("+repo:", active_repos, collapse = "")
-      active_full_url <- if (nchar(paste0(active_base_url, active_repo_qs)) <= 2000L) {
-        paste0(active_base_url, active_repo_qs)
-      } else {
-        active_base_url
-      }
-    } else {
-      active_full_url <- active_base_url
-    }
     active_tooltip <- paste(active_repos, collapse = "\n")
     active_aria <- if (length(active_repos) > 0) {
       paste0(active_count, " active open PR(s) in: ", paste(active_repos, collapse = ", "))
