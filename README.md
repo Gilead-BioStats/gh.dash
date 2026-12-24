@@ -180,8 +180,9 @@ credentials are never written to the results CSV. Quota failures distinguish
 `graphql_cost_unavailable`, and `quota_guard_failure`; where available, failed
 rows include only numeric core/GraphQL remaining and required thresholds, plus
 an HTTP status code for a failed rate-limit probe. A 404 is considered expected
-only for the optional branch comparison (`main...dev`) and optional coverage
-release-asset download. Other 404s remain fatal; their result row includes a
+only for the optional branch comparison (`main...dev`). A coverage asset is
+requested only after being listed in release metadata, so its download 404
+remains fatal. Other 404s likewise remain fatal; their result row includes a
 fixed endpoint category (for example, `repository_tree` or
 `pull_request_reviews`), never the URL, repository, or path.
 

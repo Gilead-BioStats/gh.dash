@@ -93,15 +93,18 @@ test_that("only explicitly optional 404 endpoints are exempted", {
     "releases/assets/98765"
   )
   asset <- testthat::with_mocked_bindings(
-    gh.dash:::fetch_release_asset_content(asset_url, "fixture-token"),
+    tryCatch(
+      gh.dash:::fetch_release_asset_content(asset_url, "fixture-token"),
+      error = identity
+    ),
     .package = "gh",
     gh = checked_request(missing_request, metrics)
   )
   expect_null(branch)
-  expect_null(asset)
-  expect_equal(metrics$not_found, 2L)
-  expect_equal(metrics$errors, length(endpoints) + 2L)
-  expect_identical(metrics$failure_endpoint_category, "repository_contents")
+  expect_match(conditionMessage(asset), "incomplete report discarded")
+  expect_equal(metrics$not_found, 1L)
+  expect_equal(metrics$errors, length(endpoints) + 3L)
+  expect_identical(metrics$failure_endpoint_category, "release_asset_download")
   expect_identical(
     benchmark_endpoint_category(
       "GET /repos/{owner}/{repo}/compare/{base}...{head}"
@@ -112,8 +115,47 @@ test_that("only explicitly optional 404 endpoints are exempted", {
     benchmark_endpoint_category(asset_url),
     "release_asset_download"
   )
-  expect_true(benchmark_expected_404_endpoint(asset_url))
+  expect_false(benchmark_expected_404_endpoint(asset_url))
   expect_false(benchmark_expected_404_endpoint(endpoints[[7L]]))
+})
+
+test_that("listed coverage asset 404s fail closed but absent assets need no request", {
+  source(guard_file, local = TRUE)
+  metrics <- new.env(parent = emptyenv())
+  metrics$calls <- metrics$errors <- metrics$not_found <- metrics$rate_limits <- 0L
+  releases <- list(list(
+    draft = FALSE, prerelease = FALSE,
+    assets = list(list(
+      name = "coverage-summary.json",
+      url = "https://api.github.com/repos/fixture/repo/releases/assets/123"
+    ))
+  ))
+  testthat::with_mocked_bindings(
+    {
+      expect_error(
+        gh.dash:::fetch_coverage_percent(
+          "fixture", "repo", "fixture-token", releases = releases
+        ),
+        "incomplete report discarded"
+      )
+      expect_equal(metrics$errors, 1L)
+      expect_equal(metrics$not_found, 0L)
+      expect_identical(metrics$failure_endpoint_category, "release_asset_download")
+      releases[[1L]]$assets <- list()
+      absent <- gh.dash:::fetch_coverage_percent(
+        "fixture", "repo", "fixture-token", releases = releases
+      )
+      expect_true(is.na(absent$coverage_percent))
+      expect_equal(metrics$calls, 1L)
+    },
+    .package = "gh",
+    gh = checked_request(function(...) {
+      stop(structure(
+        list(message = "private token and URL"),
+        class = c("http_error_404", "error", "condition")
+      ))
+    }, metrics)
+  )
 })
 
 test_that("snapshot aborts on suppressed-looking PR listing failures, including later pages", {

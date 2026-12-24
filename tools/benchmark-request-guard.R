@@ -546,9 +546,7 @@ benchmark_endpoint_category <- function(endpoint) {
 }
 
 benchmark_expected_404_endpoint <- function(endpoint) {
-  benchmark_endpoint_category(endpoint) %in% c(
-    "branch_comparison", "release_asset_download"
-  )
+  identical(benchmark_endpoint_category(endpoint), "branch_comparison")
 }
 
 benchmark_record_snapshot_category <- function(metrics, category) {
