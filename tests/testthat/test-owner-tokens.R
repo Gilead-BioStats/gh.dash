@@ -171,7 +171,10 @@ test_that("hosted reports link to the calling repository's Actions and Pages", {
     )
     paste(readLines(path, warn = FALSE), collapse = "\n")
   }
-  for (repo in c("Gilead-BioStats/gh.dash", "other/dashboard", "a/dashboard")) {
+  for (repo in c(
+    "Gilead-BioStats/gh.dash", "other/dashboard", "a/dashboard",
+    paste0(strrep("a", 39), "/dashboard")
+  )) {
     html <- render_for_repo(repo)
     actions <- paste0("https://github.com/", repo, "/actions")
     expect_match(html, paste0('href="', actions, '"'), fixed = TRUE)
@@ -185,7 +188,8 @@ test_that("hosted reports link to the calling repository's Actions and Pages", {
   }
   for (repo in c(
     "other/dashboard?next=evil", "other/.", "other/..",
-    "-other/dashboard", "other-/dashboard", "other--team/dashboard"
+    "-other/dashboard", "other-/dashboard", "other--team/dashboard",
+    paste0(strrep("a", 40), "/dashboard")
   )) {
     invalid <- render_for_repo(repo)
     expect_false(grepl("Repository Actions", invalid, fixed = TRUE))
