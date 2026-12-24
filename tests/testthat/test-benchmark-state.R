@@ -97,6 +97,17 @@ test_that("benchmark cache expectations omit PRs without cache keys", {
   expect_match(paths[[1L]], "pr-1-")
 })
 
+test_that("benchmark results paths create missing parent directories", {
+  source(state_file, local = TRUE)
+  scratch <- file.path(getwd(), ".bench-scratch", "results-path-test")
+  on.exit(unlink(scratch, recursive = TRUE), add = TRUE)
+  path <- benchmark_prepare_results_path(
+    file.path(scratch, "nested", "benchmark.csv")
+  )
+  expect_true(dir.exists(dirname(path)))
+  expect_identical(basename(path), "benchmark.csv")
+})
+
 test_that("benchmark phase parser requires every report phase", {
   source(state_file, local = TRUE)
   phases <- c(

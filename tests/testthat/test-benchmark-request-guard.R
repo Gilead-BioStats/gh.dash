@@ -35,7 +35,7 @@ test_that("snapshot aborts on suppressed-looking PR listing failures, including 
       }
       expect_error(
         guarded_pull_snapshot("owner/repo", "token", gh.dash:::fetch_pull_requests_since, request),
-        "incomplete report discarded"
+        paste0("Benchmark snapshot failed: http_", status)
       )
     }
   }
@@ -220,7 +220,7 @@ test_that("quota guard fails closed without GraphQL cost and for unrouted tokens
   wrapped <- checked_request(request, metrics, guard)
   expect_error(wrapped("GET /api", .token = "other-token"), "Unrecognized API")
   expect_error(wrapped("POST /graphql", .token = "known-token"), "cost was unavailable")
-  expect_equal(metrics$errors, 1L)
+  expect_equal(metrics$errors, 2L)
 })
 
 test_that("quota guard stops before GraphQL point reserve is crossed", {
@@ -270,4 +270,281 @@ test_that("quota guard fails closed if one GraphQL response consumes the reserve
   expect_error(wrapped("POST /graphql", .token = "graphql-token"),
                "safety reserve")
   expect_equal(metrics$errors, 1L)
+})
+
+test_that("snapshot diagnostics expose sanitized HTTP and network categories", {
+  skip_if_not(file.exists(guard_file))
+  source(guard_file, local = TRUE)
+  secret <- "https://api.github.com/repos/private-org/private-repo?token=secret-token"
+  for (status in c(401L, 403L, 404L, 500L)) {
+    expected <- switch(as.character(status),
+                       "401" = "http_401", "403" = "http_403",
+                       "404" = "http_404", "other_http_network")
+    request <- function(endpoint, ..., .token) {
+      stop(structure(
+        list(message = paste(secret, "quota rate limit"),
+             response = list(status = status)),
+        class = c(paste0("http_error_", status), "error", "condition")
+      ))
+    }
+    result <- tryCatch(
+      guarded_pull_snapshot(
+        "private-org/private-repo", "secret-token",
+        function(owner, repo, token, since_date) {
+          gh::gh("GET /repos/{owner}/{repo}/pulls", owner = owner,
+                 repo = repo, .token = token)
+        },
+        request = request
+      ),
+      error = identity
+    )
+    expect_match(conditionMessage(result), expected, fixed = TRUE)
+    expect_false(grepl(secret, conditionMessage(result), fixed = TRUE))
+    expect_false(grepl("secret-token", conditionMessage(result), fixed = TRUE))
+    expect_false(grepl("private-org", conditionMessage(result), fixed = TRUE))
+    expect_false(grepl("private-repo", conditionMessage(result), fixed = TRUE))
+  }
+
+  network_error <- tryCatch(
+    guarded_pull_snapshot(
+      "private-org/private-repo", "secret-token",
+      function(owner, repo, token, since_date) {
+        gh::gh("GET /repos/{owner}/{repo}/pulls", owner = owner,
+               repo = repo, .token = token)
+      },
+      request = function(...) stop(secret)
+    ),
+    error = identity
+  )
+  expect_match(conditionMessage(network_error), "other_http_network", fixed = TRUE)
+  expect_false(grepl(secret, conditionMessage(network_error), fixed = TRUE))
+})
+
+test_that("snapshot diagnostics identify unrecognized routed credentials", {
+  skip_if_not(file.exists(guard_file))
+  source(guard_file, local = TRUE)
+  request <- function(endpoint, ..., .token) {
+    list(resources = list(
+      core = list(remaining = 5000L), graphql = list(remaining = 1000L)
+    ))
+  }
+  budget <- benchmark_new_quota_guard("known-token", request)
+  result <- tryCatch(
+    guarded_pull_snapshot(
+      "owner/repo", "known-token",
+      function(owner, repo, token, since_date) {
+        gh::gh("GET /repos/{owner}/{repo}/pulls", owner = owner,
+               repo = repo, .token = "unrecognized-private-token")
+      },
+      request = request,
+      budget = budget
+    ),
+    error = identity
+  )
+  expect_match(conditionMessage(result), "unrecognized_token_route", fixed = TRUE)
+  expect_false(grepl("unrecognized-private-token", conditionMessage(result),
+                     fixed = TRUE))
+  expect_false(grepl("owner/repo", conditionMessage(result), fixed = TRUE))
+
+  budget$core_remaining <- budget$core_reserve
+  quota_error <- tryCatch(
+    guarded_pull_snapshot(
+      "owner/repo", "known-token",
+      function(owner, repo, token, since_date) {
+        gh::gh("GET /repos/{owner}/{repo}/pulls", owner = owner,
+               repo = repo, .token = token)
+      },
+      request = request,
+      budget = budget
+    ),
+    error = identity
+  )
+  expect_match(conditionMessage(quota_error), "quota_guard_failure", fixed = TRUE)
+})
+
+test_that("bounded quota waiting uses every credential's reset and simulated time", {
+  skip_if_not(file.exists(guard_file))
+  source(guard_file, local = TRUE)
+  wall_time <- 1000
+  elapsed_time <- 0
+  poll <- 0L
+  sleeps <- numeric()
+  tokens <- c("default-token", "owner-token")
+  request <- function(endpoint, ..., .token) {
+    poll <<- poll + 1L
+    cycle <- ceiling(poll / length(tokens))
+    core_low <- cycle == 1L && identical(.token, "default-token")
+    graphql_low <- cycle == 1L && identical(.token, "owner-token")
+    list(resources = list(
+      core = list(
+        remaining = if (core_low) 3000L else 5000L,
+        limit = 5000L, reset = if (core_low) 1010L else 5000L
+      ),
+      graphql = list(
+        remaining = if (graphql_low) 800L else 5000L,
+        limit = 5000L, reset = if (graphql_low) 1040L else 5000L
+      )
+    ))
+  }
+  wait_state <- new.env(parent = emptyenv())
+  snapshot <- benchmark_wait_for_quota(
+    tokens, request, minimum_core = 4000L, minimum_graphql = 1000L,
+    max_wait_seconds = 60L, wait_state = wait_state,
+    now = function() wall_time,
+    elapsed = function() elapsed_time,
+    sleep = function(seconds) {
+      sleeps <<- c(sleeps, seconds)
+      wall_time <<- wall_time + seconds
+      elapsed_time <<- elapsed_time + seconds
+    },
+    job_started_elapsed = 0, workflow_timeout_seconds = 120L,
+    workflow_reserve_seconds = 30L
+  )
+  expect_equal(sleeps, 45)
+  expect_equal(wait_state$waited_seconds, 45)
+  expect_equal(snapshot$probe_calls, 4L)
+  expect_equal(snapshot$core, c(5000, 5000))
+  expect_equal(snapshot$graphql, c(5000, 5000))
+  guard <- benchmark_new_quota_guard(
+    tokens, request, initial_quota = snapshot
+  )
+  expect_equal(guard$probe_calls, 4L)
+  expect_equal(poll, 4L)
+})
+
+test_that("bounded quota waiting stops on cap, infeasible quota, and timeout", {
+  skip_if_not(file.exists(guard_file))
+  source(guard_file, local = TRUE)
+  sleeps <- 0L
+  low_quota <- function(endpoint, ..., .token) {
+    list(resources = list(
+      core = list(remaining = 3000L, limit = 5000L, reset = 2000L),
+      graphql = list(remaining = 800L, limit = 5000L, reset = 2000L)
+    ))
+  }
+  wait_state <- new.env(parent = emptyenv())
+  expect_error(
+    benchmark_wait_for_quota(
+      "token", low_quota, 4000L, 1000L, 20L, wait_state,
+      now = function() 1000, elapsed = function() 0,
+      sleep = function(seconds) sleeps <<- sleeps + 1L,
+      job_started_elapsed = 0
+    ),
+    "wait cap"
+  )
+  expect_equal(sleeps, 0L)
+
+  infeasible <- function(endpoint, ..., .token) {
+    list(resources = list(
+      core = list(remaining = 3000L, limit = 3500L, reset = 2000L),
+      graphql = list(remaining = 800L, limit = 5000L, reset = 2000L)
+    ))
+  }
+  expect_error(
+    benchmark_wait_for_quota(
+      "token", infeasible, 4000L, 1000L, 18000L,
+      new.env(parent = emptyenv()),
+      now = function() 1000, elapsed = function() 0,
+      sleep = function(seconds) sleeps <<- sleeps + 1L,
+      job_started_elapsed = 0
+    ),
+    "cannot support"
+  )
+  expect_equal(sleeps, 0L)
+
+  near_timeout <- function(endpoint, ..., .token) {
+    list(resources = list(
+      core = list(remaining = 3000L, limit = 5000L, reset = 1001L),
+      graphql = list(remaining = 800L, limit = 5000L, reset = 1001L)
+    ))
+  }
+  expect_error(
+    benchmark_wait_for_quota(
+      "token", near_timeout, 4000L, 1000L, 18000L,
+      new.env(parent = emptyenv()),
+      now = function() 1000, elapsed = function() 21000,
+      sleep = function(seconds) sleeps <<- sleeps + 1L,
+      job_started_elapsed = 0
+    ),
+    "workflow timeout"
+  )
+  expect_equal(sleeps, 0L)
+})
+
+test_that("bounded quota wait cap is cumulative across pair boundaries", {
+  skip_if_not(file.exists(guard_file))
+  source(guard_file, local = TRUE)
+  wall_time <- 1000
+  elapsed_time <- 0
+  polls <- 0L
+  sleeps <- numeric()
+  request <- function(endpoint, ..., .token) {
+    polls <<- polls + 1L
+    if (polls == 2L) {
+      return(list(resources = list(
+        core = list(remaining = 5000L, limit = 5000L, reset = 5000L),
+        graphql = list(remaining = 5000L, limit = 5000L, reset = 5000L)
+      )))
+    }
+    reset <- if (polls == 1L) 1001L else wall_time + 10L
+    list(resources = list(
+      core = list(remaining = 3000L, limit = 5000L, reset = reset),
+      graphql = list(remaining = 800L, limit = 5000L, reset = reset)
+    ))
+  }
+  wait_state <- new.env(parent = emptyenv())
+  wait_args <- list(
+    tokens = "token", request = request,
+    minimum_core = 4000L, minimum_graphql = 1000L,
+    max_wait_seconds = 20L, wait_state = wait_state,
+    now = function() wall_time,
+    elapsed = function() elapsed_time,
+    sleep = function(seconds) {
+      sleeps <<- c(sleeps, seconds)
+      wall_time <<- wall_time + seconds
+      elapsed_time <<- elapsed_time + seconds
+    },
+    job_started_elapsed = 0
+  )
+  do.call(benchmark_wait_for_quota, wait_args)
+  expect_equal(wait_state$waited_seconds, 6)
+  expect_error(do.call(benchmark_wait_for_quota, wait_args), "wait cap")
+  expect_equal(sleeps, 6)
+})
+
+test_that("next-pair quota floors account for the largest completed pair", {
+  skip_if_not(file.exists(guard_file))
+  source(guard_file, local = TRUE)
+  state <- list(rows = list(
+    data.frame(
+      pair = rep(1L, 4L),
+      all_gh_calls = c(1500L, 1600L, 1700L, 1800L),
+      graphql_cost = c(700L, 800L, 900L, 1000L)
+    ),
+    data.frame(
+      pair = rep(2L, 4L),
+      all_gh_calls = rep(100L, 4L),
+      graphql_cost = rep(100L, 4L)
+    )
+  ))
+  expect_equal(
+    benchmark_required_pair_quota(state),
+    list(minimum_core = 7600, minimum_graphql = 4150)
+  )
+})
+
+test_that("quota wait remains fail-fast unless explicitly enabled with a bounded cap", {
+  skip_if_not(file.exists(guard_file))
+  source(guard_file, local = TRUE)
+  expect_equal(
+    benchmark_quota_wait_settings("false", ""),
+    list(enabled = FALSE, max_wait_seconds = 0)
+  )
+  expect_equal(
+    benchmark_quota_wait_settings("true", "120"),
+    list(enabled = TRUE, max_wait_seconds = 120)
+  )
+  expect_error(benchmark_quota_wait_settings("true", ""), "integer")
+  expect_error(benchmark_quota_wait_settings("true", "18001"), "integer")
+  expect_error(benchmark_quota_wait_settings("maybe", "120"), "must be true or false")
 })

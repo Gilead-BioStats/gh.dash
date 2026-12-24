@@ -1,6 +1,5 @@
 benchmark_record_quota_probe <- function(guard, seconds) {
   guard$probe_seconds <- guard$probe_seconds + seconds
-  guard$probe_calls <- guard$probe_calls + length(guard$tokens)
   phase_metrics <- getOption("gh.dash.benchmark_phase_metrics")
   if (is.environment(phase_metrics)) {
     phase <- phase_metrics$current
@@ -13,13 +12,30 @@ benchmark_record_quota_probe <- function(guard, seconds) {
   invisible(NULL)
 }
 
-benchmark_refresh_quota <- function(guard, request, initial = FALSE) {
+benchmark_quota_field <- function(resource, field) {
+  value <- if (is.list(resource)) resource[[field]] else NULL
+  if ((is.integer(value) || is.numeric(value)) && length(value) == 1L &&
+      !is.na(value) && is.finite(value) && value >= 0) {
+    as.numeric(value)
+  } else {
+    NA_real_
+  }
+}
+
+benchmark_read_quota <- function(tokens, request) {
+  if (!is.character(tokens) || !length(tokens) ||
+      anyNA(tokens) || any(!nzchar(tokens))) {
+    stop("Benchmark quota guard requires every routed credential.", call. = FALSE)
+  }
+  tokens <- unique(tokens)
   started <- proc.time()[["elapsed"]]
-  core <- graphql <- rep(NA_real_, length(guard$tokens))
+  count <- length(tokens)
+  core <- graphql <- core_limit <- graphql_limit <-
+    core_reset <- graphql_reset <- rep(NA_real_, count)
   failed <- FALSE
-  for (i in seq_along(guard$tokens)) {
+  for (i in seq_len(count)) {
     response <- suppressWarnings(tryCatch(
-      request("GET /rate_limit", .token = guard$tokens[[i]]),
+      request("GET /rate_limit", .token = tokens[[i]]),
       error = function(err) {
         failed <<- TRUE
         NULL
@@ -28,40 +44,210 @@ benchmark_refresh_quota <- function(guard, request, initial = FALSE) {
     resources <- if (is.list(response)) response$resources else NULL
     core_resource <- if (is.list(resources)) resources$core else NULL
     graphql_resource <- if (is.list(resources)) resources$graphql else NULL
-    core_value <- if (is.list(core_resource)) core_resource$remaining else NULL
-    graphql_value <- if (is.list(graphql_resource)) {
-      graphql_resource$remaining
-    } else {
-      NULL
-    }
-    valid <- function(x) {
-      (is.integer(x) || is.numeric(x)) && length(x) == 1L &&
-        !is.na(x) && is.finite(x) && x >= 0
-    }
-    if (!valid(core_value) || !valid(graphql_value)) {
-      failed <- TRUE
-    } else {
-      core[[i]] <- as.numeric(core_value)
-      graphql[[i]] <- as.numeric(graphql_value)
-    }
+    core[[i]] <- benchmark_quota_field(core_resource, "remaining")
+    graphql[[i]] <- benchmark_quota_field(graphql_resource, "remaining")
+    core_limit[[i]] <- benchmark_quota_field(core_resource, "limit")
+    graphql_limit[[i]] <- benchmark_quota_field(graphql_resource, "limit")
+    core_reset[[i]] <- benchmark_quota_field(core_resource, "reset")
+    graphql_reset[[i]] <- benchmark_quota_field(graphql_resource, "reset")
+    if (is.na(core[[i]]) || is.na(graphql[[i]])) failed <- TRUE
   }
   elapsed <- proc.time()[["elapsed"]] - started
-  benchmark_record_quota_probe(guard, elapsed)
   if (failed) {
+    stop("Unable to verify API quota; benchmark stopped before the next request.",
+         call. = FALSE)
+  }
+  list(
+    tokens = unique(tokens),
+    core = core, graphql = graphql,
+    core_limit = core_limit, graphql_limit = graphql_limit,
+    core_reset = core_reset, graphql_reset = graphql_reset,
+    probe_calls = count, probe_seconds = elapsed
+  )
+}
+
+benchmark_apply_quota_snapshot <- function(guard, snapshot, initial = FALSE) {
+  if (!is.list(snapshot) || !identical(snapshot$tokens, guard$tokens) ||
+      !is.numeric(snapshot$core) || length(snapshot$core) != length(guard$tokens) ||
+      !is.numeric(snapshot$graphql) ||
+      length(snapshot$graphql) != length(guard$tokens) ||
+      anyNA(snapshot$core) || anyNA(snapshot$graphql) ||
+      any(!is.finite(snapshot$core)) || any(!is.finite(snapshot$graphql))) {
     stop("Unable to verify API quota; benchmark stopped before the next request.",
          call. = FALSE)
   }
   threshold_core <- if (initial) guard$minimum_core else guard$core_reserve
   threshold_graphql <- if (initial) guard$minimum_graphql else guard$graphql_reserve
-  if (any(core < threshold_core) || any(graphql < threshold_graphql)) {
+  if (any(snapshot$core < threshold_core) ||
+      any(snapshot$graphql < threshold_graphql)) {
     stop("API quota safety reserve reached; benchmark stopped before the next request.",
          call. = FALSE)
   }
-  guard$core_remaining <- min(core)
-  guard$graphql_remaining <- min(graphql)
+  guard$core_remaining <- min(snapshot$core)
+  guard$graphql_remaining <- min(snapshot$graphql)
   guard$rest_since_check <- 0L
   guard$graphql_since_check <- 0L
   invisible(guard)
+}
+
+benchmark_refresh_quota <- function(guard, request, initial = FALSE) {
+  snapshot <- benchmark_read_quota(guard$tokens, request)
+  benchmark_record_quota_probe(guard, snapshot$probe_seconds)
+  guard$probe_calls <- guard$probe_calls + snapshot$probe_calls
+  benchmark_apply_quota_snapshot(guard, snapshot, initial)
+}
+
+benchmark_wait_for_quota <- function(
+  tokens,
+  request,
+  minimum_core,
+  minimum_graphql,
+  max_wait_seconds,
+  wait_state,
+  now = function() as.numeric(Sys.time()),
+  elapsed = function() unname(proc.time()[["elapsed"]]),
+  sleep = Sys.sleep,
+  job_started_elapsed = elapsed(),
+  workflow_timeout_seconds = 21600,
+  workflow_reserve_seconds = 3600,
+  reset_grace_seconds = 5
+) {
+  if (!is.environment(wait_state) ||
+      !is.numeric(max_wait_seconds) || length(max_wait_seconds) != 1L ||
+      is.na(max_wait_seconds) || !is.finite(max_wait_seconds) ||
+      max_wait_seconds <= 0 || max_wait_seconds != floor(max_wait_seconds) ||
+      !is.numeric(minimum_core) || length(minimum_core) != 1L ||
+      !is.finite(minimum_core) || minimum_core <= 0 ||
+      !is.numeric(minimum_graphql) || length(minimum_graphql) != 1L ||
+      !is.finite(minimum_graphql) || minimum_graphql <= 0 ||
+      !is.numeric(workflow_timeout_seconds) ||
+      length(workflow_timeout_seconds) != 1L ||
+      !is.finite(workflow_timeout_seconds) ||
+      !is.numeric(workflow_reserve_seconds) ||
+      length(workflow_reserve_seconds) != 1L ||
+      !is.finite(workflow_reserve_seconds) ||
+      workflow_timeout_seconds <= workflow_reserve_seconds ||
+      max_wait_seconds > workflow_timeout_seconds - workflow_reserve_seconds ||
+      !is.numeric(reset_grace_seconds) || length(reset_grace_seconds) != 1L ||
+      !is.finite(reset_grace_seconds) || reset_grace_seconds < 0) {
+    stop("Invalid bounded quota-wait configuration.", call. = FALSE)
+  }
+  if (is.null(wait_state$waited_seconds)) wait_state$waited_seconds <- 0
+  if (is.null(wait_state$probe_calls)) wait_state$probe_calls <- 0L
+  if (is.null(wait_state$probe_seconds)) wait_state$probe_seconds <- 0
+  repeat {
+    snapshot <- benchmark_read_quota(tokens, request)
+    wait_state$probe_calls <- wait_state$probe_calls + snapshot$probe_calls
+    wait_state$probe_seconds <- wait_state$probe_seconds + snapshot$probe_seconds
+    core_low <- which(snapshot$core < minimum_core)
+    graphql_low <- which(snapshot$graphql < minimum_graphql)
+    if (!length(core_low) && !length(graphql_low)) {
+      snapshot$probe_calls <- wait_state$probe_calls
+      snapshot$probe_seconds <- wait_state$probe_seconds
+      return(snapshot)
+    }
+    if ((length(core_low) &&
+         (anyNA(snapshot$core_limit[core_low]) ||
+          any(snapshot$core_limit[core_low] < minimum_core))) ||
+        (length(graphql_low) &&
+         (anyNA(snapshot$graphql_limit[graphql_low]) ||
+          any(snapshot$graphql_limit[graphql_low] < minimum_graphql)))) {
+      stop("Current API quota cannot support the next benchmark pair.",
+           call. = FALSE)
+    }
+    reset_times <- c(snapshot$core_reset[core_low],
+                     snapshot$graphql_reset[graphql_low])
+    if (!length(reset_times) || anyNA(reset_times) ||
+        any(!is.finite(reset_times))) {
+      stop("Unable to determine API quota reset; benchmark stopped.",
+           call. = FALSE)
+    }
+    now_seconds <- as.numeric(now())
+    elapsed_seconds <- as.numeric(elapsed()) - job_started_elapsed
+    if (length(now_seconds) != 1L || is.na(now_seconds) ||
+        !is.finite(now_seconds) || length(elapsed_seconds) != 1L ||
+        is.na(elapsed_seconds) || !is.finite(elapsed_seconds)) {
+      stop("Unable to determine bounded quota-wait time; benchmark stopped.",
+           call. = FALSE)
+    }
+    delay <- max(
+      1, reset_grace_seconds,
+      ceiling(max(reset_times) + reset_grace_seconds - now_seconds)
+    )
+    if (wait_state$waited_seconds + delay > max_wait_seconds) {
+      stop("Benchmark quota-wait cap would be exceeded; pair not started.",
+           call. = FALSE)
+    }
+    if (elapsed_seconds + delay + workflow_reserve_seconds >
+        workflow_timeout_seconds) {
+      stop("Quota wait would leave insufficient time before the workflow timeout.",
+           call. = FALSE)
+    }
+    cat(sprintf(
+      "Quota is below the next-pair requirement; waiting %d seconds (bounded quota wait).\n",
+      delay
+    ))
+    tryCatch(sleep(delay), error = function(err) {
+      stop("Quota wait failed; benchmark stopped before the next pair.",
+           call. = FALSE)
+    })
+    wait_state$waited_seconds <- wait_state$waited_seconds + delay
+  }
+}
+
+benchmark_required_pair_quota <- function(
+  state,
+  core_floor = 4500,
+  graphql_floor = 1000,
+  core_reserve = 1000,
+  graphql_reserve = 250,
+  graphql_request_headroom = 500
+) {
+  minimum_core <- core_floor
+  minimum_graphql <- graphql_floor
+  if (length(state$rows)) {
+    rows <- do.call(rbind, state$rows)
+    if (!all(c("pair", "all_gh_calls", "graphql_cost") %in% names(rows)) ||
+        anyNA(rows$all_gh_calls) || anyNA(rows$graphql_cost) ||
+        any(!is.finite(rows$all_gh_calls)) ||
+        any(!is.finite(rows$graphql_cost)) ||
+        any(rows$all_gh_calls < 0) || any(rows$graphql_cost < 0)) {
+      stop("Unable to estimate quota for the next benchmark pair.",
+           call. = FALSE)
+    }
+    core_cost <- tapply(rows$all_gh_calls, rows$pair, sum)
+    graphql_cost <- tapply(rows$graphql_cost, rows$pair, sum)
+    minimum_core <- max(minimum_core, max(core_cost) + core_reserve)
+    minimum_graphql <- max(
+      minimum_graphql,
+      max(graphql_cost) + graphql_reserve + graphql_request_headroom
+    )
+  }
+  list(minimum_core = minimum_core, minimum_graphql = minimum_graphql)
+}
+
+benchmark_quota_wait_settings <- function(
+  enabled = Sys.getenv("GH_DASH_BENCHMARK_WAIT_FOR_QUOTA", unset = "false"),
+  max_wait_seconds = Sys.getenv("GH_DASH_BENCHMARK_MAX_QUOTA_WAIT_SECONDS"),
+  maximum_allowed_seconds = 18000
+) {
+  enabled <- tolower(trimws(enabled))
+  if (length(enabled) != 1L || is.na(enabled) ||
+      !enabled %in% c("true", "false", "1", "0")) {
+    stop("GH_DASH_BENCHMARK_WAIT_FOR_QUOTA must be true or false.",
+         call. = FALSE)
+  }
+  enabled <- enabled %in% c("true", "1")
+  if (!enabled) return(list(enabled = FALSE, max_wait_seconds = 0))
+  cap <- suppressWarnings(as.numeric(max_wait_seconds))
+  if (length(cap) != 1L || is.na(cap) || !is.finite(cap) ||
+      cap < 1 || cap > maximum_allowed_seconds || cap != floor(cap)) {
+    stop(paste(
+      "Set GH_DASH_BENCHMARK_MAX_QUOTA_WAIT_SECONDS to an integer from 1 to",
+      format(maximum_allowed_seconds, scientific = FALSE), "."
+    ), call. = FALSE)
+  }
+  list(enabled = TRUE, max_wait_seconds = cap)
 }
 
 benchmark_new_quota_guard <- function(
@@ -73,7 +259,8 @@ benchmark_new_quota_guard <- function(
   graphql_reserve = 250L,
   graphql_request_headroom = 500L,
   rest_check_every = 20L,
-  graphql_check_every = 5L
+  graphql_check_every = 5L,
+  initial_quota = NULL
 ) {
   if (!is.character(tokens) || !length(tokens) ||
       anyNA(tokens) || any(!nzchar(tokens))) {
@@ -103,7 +290,15 @@ benchmark_new_quota_guard <- function(
   guard$graphql_since_check <- 0L
   guard$probe_calls <- 0L
   guard$probe_seconds <- 0
-  benchmark_refresh_quota(guard, request, initial = TRUE)
+  if (is.null(initial_quota)) {
+    benchmark_refresh_quota(guard, request, initial = TRUE)
+  } else {
+    guard$probe_calls <- if (is.null(initial_quota$probe_calls)) 0L else
+      initial_quota$probe_calls
+    guard$probe_seconds <- if (is.null(initial_quota$probe_seconds)) 0 else
+      initial_quota$probe_seconds
+    benchmark_apply_quota_snapshot(guard, initial_quota, initial = TRUE)
+  }
   guard
 }
 
@@ -138,6 +333,78 @@ benchmark_quota_before_request <- function(guard, request, endpoint, args) {
   invisible(NULL)
 }
 
+benchmark_http_status <- function(err) {
+  error_classes <- class(err)
+  class_status <- regmatches(
+    error_classes,
+    regexpr("(?<=^http_error_)[0-9]{3}$", error_classes, perl = TRUE)
+  )
+  class_status <- class_status[nzchar(class_status)]
+  if (length(class_status)) return(suppressWarnings(as.integer(class_status[[1L]])))
+  for (status in c(401L, 403L, 404L)) {
+    if (inherits(err, c("gh_error", "github_error")) &&
+        gh.dash:::has_status_code(err, status)) {
+      return(status)
+    }
+  }
+  NA_integer_
+}
+
+benchmark_snapshot_category <- function(err) {
+  message <- conditionMessage(err)
+  if (grepl("Unrecognized API credential route", message, fixed = TRUE)) {
+    return("unrecognized_token_route")
+  }
+  status <- benchmark_http_status(err)
+  if (!is.na(status) && status %in% c(401L, 403L, 404L)) {
+    return(switch(
+      as.character(status),
+      "401" = "http_401",
+      "403" = "http_403",
+      "404" = "http_404"
+    ))
+  }
+  if (!is.na(status)) return("other_http_network")
+  if (grepl(
+    "^(Unable to verify API quota|API quota safety reserve|GraphQL quota)",
+    message
+  )) {
+    return("quota_guard_failure")
+  }
+  "other_http_network"
+}
+
+benchmark_snapshot_condition <- function(category) {
+  category <- if (category %in% c(
+    "http_401", "http_403", "http_404", "unrecognized_token_route",
+    "quota_guard_failure", "other_http_network"
+  )) category else "other_http_network"
+  status <- switch(category, http_401 = 401L, http_403 = 403L,
+                   http_404 = 404L, NA_integer_)
+  classes <- if (!is.na(status)) {
+    c(paste0("http_error_", status), "error", "condition")
+  } else {
+    c("benchmark_snapshot_error", "error", "condition")
+  }
+  structure(
+    list(message = paste("Benchmark snapshot category:", category),
+         call = NULL),
+    class = classes
+  )
+}
+
+benchmark_record_snapshot_category <- function(metrics, category) {
+  allowed <- c(
+    "http_401", "http_403", "http_404", "unrecognized_token_route",
+    "quota_guard_failure", "other_http_network"
+  )
+  if (!category %in% allowed) category <- "other_http_network"
+  metrics$snapshot_failure_categories <- unique(c(
+    metrics$snapshot_failure_categories, category
+  ))
+  invisible(NULL)
+}
+
 benchmark_quota_after_request <- function(guard, endpoint, result) {
   if (is.null(guard) || !identical(endpoint, "POST /graphql")) return(TRUE)
   cost <- result$data$rateLimit$cost
@@ -154,7 +421,19 @@ benchmark_quota_after_request <- function(guard, endpoint, result) {
 
 checked_request <- function(request, metrics, budget = NULL) {
   function(endpoint, ...) {
-    benchmark_quota_before_request(budget, request, endpoint, list(...))
+    quota_error <- tryCatch(
+      benchmark_quota_before_request(budget, request, endpoint, list(...)),
+      error = identity
+    )
+    if (inherits(quota_error, "error")) {
+      metrics$errors <- metrics$errors + 1L
+      if (isTRUE(metrics$snapshot_mode)) {
+        category <- benchmark_snapshot_category(quota_error)
+        benchmark_record_snapshot_category(metrics, category)
+        stop(benchmark_snapshot_condition(category))
+      }
+      stop(conditionMessage(quota_error), call. = FALSE)
+    }
     metrics$calls <- metrics$calls + 1L
     result <- tryCatch(request(endpoint, ...), error = function(err) {
       if (grepl("rate.?limit|secondary rate", conditionMessage(err),
@@ -164,6 +443,12 @@ checked_request <- function(request, metrics, budget = NULL) {
       }
       is_404 <- inherits(err, "http_error_404") ||
         (inherits(err, c("gh_error", "github_error")) && gh.dash:::has_status_code(err, 404))
+      if (isTRUE(metrics$snapshot_mode)) {
+        metrics$errors <- metrics$errors + 1L
+        category <- benchmark_snapshot_category(err)
+        benchmark_record_snapshot_category(metrics, category)
+        stop(benchmark_snapshot_condition(category))
+      }
       if (is_404 && identical(endpoint, "GET /repos/{owner}/{repo}/compare/{base}...{head}")) {
         metrics$not_found <- metrics$not_found + 1L
         stop(err)
@@ -200,6 +485,8 @@ guarded_pull_snapshot <- function(repos, token, fetch_pulls, request,
   metrics <- new.env(parent = emptyenv())
   metrics$calls <- metrics$errors <- metrics$not_found <- 0L
   metrics$rate_limits <- 0L
+  metrics$snapshot_mode <- TRUE
+  metrics$snapshot_failure_categories <- character()
   if (is.null(route_token)) route_token <- function(owner) token
   probe_seconds_before <- if (is.null(budget)) 0 else budget$probe_seconds
   probe_calls_before <- if (is.null(budget)) 0L else budget$probe_calls
@@ -209,11 +496,27 @@ guarded_pull_snapshot <- function(repos, token, fetch_pulls, request,
   )
   pulls <- setNames(lapply(repos, function(slug) {
     parts <- gh.dash:::split_repo_slug(slug)
-    fetch_pulls(parts$owner, parts$repo, route_token(parts$owner),
-                Sys.Date() - as.integer(days))
+    tryCatch(
+      suppressWarnings(fetch_pulls(
+        parts$owner, parts$repo, route_token(parts$owner),
+        Sys.Date() - as.integer(days)
+      )),
+      error = function(err) {
+        benchmark_record_snapshot_category(
+          metrics, benchmark_snapshot_category(err)
+        )
+        list()
+      }
+    )
   }), repos)
-  if (metrics$errors > 0L || metrics$rate_limits > 0L) {
-    stop("Benchmark snapshot contained API errors.", call. = FALSE)
+  categories <- metrics$snapshot_failure_categories
+  if (metrics$errors > 0L || metrics$rate_limits > 0L || length(categories)) {
+    if (!length(categories)) categories <- "other_http_network"
+    stop(paste0(
+      "Benchmark snapshot failed: ",
+      paste(categories, collapse = ", "),
+      "."
+    ), call. = FALSE)
   }
   list(pulls = pulls, calls = metrics$calls, errors = metrics$errors,
        not_found = metrics$not_found, rate_limits = metrics$rate_limits,

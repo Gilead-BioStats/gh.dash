@@ -16,6 +16,17 @@ benchmark_state_path <- function(results_path) {
   file.path(dirname(results_path), paste0(".", basename(results_path), ".state.rds"))
 }
 
+benchmark_prepare_results_path <- function(results_path) {
+  parent <- dirname(results_path)
+  if (!dir.exists(parent)) {
+    dir.create(parent, recursive = TRUE, showWarnings = FALSE)
+  }
+  if (!dir.exists(parent)) {
+    stop("Unable to create the benchmark results directory.", call. = FALSE)
+  }
+  file.path(normalizePath(parent, mustWork = TRUE), basename(results_path))
+}
+
 benchmark_load_state <- function(results_path, metadata_signature, resume) {
   state_path <- benchmark_state_path(results_path)
   if (!isTRUE(resume)) {

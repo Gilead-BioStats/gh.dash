@@ -6,6 +6,7 @@
 # GH_DASH_BENCHMARK_WORKLOAD_REF must be the immutable commit for the 26-repo list.
 # Only aggregate timings and request/cache counters are written to results.csv.
 
+job_started_elapsed <- unname(proc.time()[["elapsed"]])
 args <- commandArgs(trailingOnly = TRUE)
 if (length(args) < 2L || length(args) > 5L) {
   stop("Usage: Rscript tools/benchmark-pr-reviews.R <package-list.csv> <registry.csv> [pairs<=5] [results.csv] [--resume]",
@@ -23,12 +24,12 @@ resume <- length(args) == 5L && identical(args[[5]], "--resume")
 if (length(args) == 5L && !resume) {
   stop("The only supported fifth argument is --resume.", call. = FALSE)
 }
-results_parent <- normalizePath(dirname(results_arg), mustWork = TRUE)
-results_file <- file.path(results_parent, basename(results_arg))
 source("tools/benchmark-state.R", local = TRUE)
+results_file <- benchmark_prepare_results_path(results_arg)
 benchmark_recover_state(results_file)
 
 pkgload::load_all(".", quiet = TRUE)
+source("tools/benchmark-request-guard.R", local = TRUE)
 options(gh_cache = FALSE)
 token <- Sys.getenv("GITHUB_PAT")
 owner <- trimws(Sys.getenv("GH_DASH_OWNER"))
@@ -74,6 +75,9 @@ if (length(lookback_days) != 1L || is.na(lookback_days) || lookback_days < 1L) {
   stop("GH_DASH_BENCHMARK_LOOKBACK_DAYS must be a positive integer.",
        call. = FALSE)
 }
+quota_wait_settings <- benchmark_quota_wait_settings()
+quota_wait_enabled <- quota_wait_settings$enabled
+quota_wait_cap <- quota_wait_settings$max_wait_seconds
 
 revision <- system2("git", c("rev-parse", "HEAD"), stdout = TRUE, stderr = FALSE)
 if (length(revision) != 1L || !grepl("^[[:xdigit:]]{40}$", revision)) {
@@ -106,19 +110,39 @@ summarize_prs <- gh.dash::summarize_pr_activity_by_user
 summarize_status <- gh.dash::summarize_github_repos
 summarize_quality <- gh.dash:::summarize_repo_quality
 request <- gh::gh
-source("tools/benchmark-request-guard.R", local = TRUE)
 
 route_token <- function(owner_name) gh.dash:::repo_token(token_config, owner_name)
 credential_tokens <- unique(vapply(repos, function(slug) {
   parts <- gh.dash:::split_repo_slug(slug)
   route_token(parts$owner)
 }, character(1)))
-wait_for_budget <- function() benchmark_new_quota_guard(
-  credential_tokens, request,
-  minimum_core = 4500L, minimum_graphql = 1000L,
-  core_reserve = 1000L, graphql_reserve = 250L,
-  rest_check_every = 20L, graphql_check_every = 5L
-)
+quota_wait_state <- new.env(parent = emptyenv())
+quota_wait_state$waited_seconds <- 0
+quota_wait_state$probe_calls <- 0L
+quota_wait_state$probe_seconds <- 0
+wait_for_budget <- function(pair_index) {
+  required <- benchmark_required_pair_quota(state)
+  initial_quota <- NULL
+  if (quota_wait_enabled && pair_index > 1L) {
+    initial_quota <- benchmark_wait_for_quota(
+      credential_tokens, request,
+      minimum_core = required$minimum_core,
+      minimum_graphql = required$minimum_graphql,
+      max_wait_seconds = quota_wait_cap,
+      wait_state = quota_wait_state,
+      job_started_elapsed = job_started_elapsed
+    )
+  }
+  benchmark_new_quota_guard(
+    credential_tokens, request,
+    minimum_core = required$minimum_core,
+    minimum_graphql = required$minimum_graphql,
+    core_reserve = 1000L, graphql_reserve = 250L,
+    graphql_request_headroom = 500L,
+    rest_check_every = 20L, graphql_check_every = 5L,
+    initial_quota = initial_quota
+  )
+}
 
 metric_value <- function(metrics, name, default = 0L) {
   value <- metrics[[name]]
@@ -131,7 +155,7 @@ metric_env <- function() {
   metrics
 }
 
-budget_state <- wait_for_budget()
+budget_state <- wait_for_budget(1L)
 snapshot_started <- proc.time()[["elapsed"]]
 snapshot <- guarded_pull_snapshot(
   repos, token_config, fetch_pulls, request, lookback_days, route_token,
@@ -427,7 +451,7 @@ run_pair <- function(pair_index) {
 }
 
 for (pair_index in seq.int(state$completed_pairs + 1L, pairs)) {
-  budget_state <- wait_for_budget()
+  budget_state <- wait_for_budget(pair_index)
   run_pair(pair_index)
 }
 
