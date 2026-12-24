@@ -1,6 +1,6 @@
 Package: gh.dash
 Title: Dashboards for tracking GitHub releases and milestones
-Version: 1.1.0
+Version: 1.2.0
 Authors@R: c(
     person("Jeremy", "Wildfire", , "jwildfire@gmail.com", role = c("aut", "cre")),
     person("Laura", "Maxwell", , "laura.maxwell@atorusresearch.com", role = "aut"),
