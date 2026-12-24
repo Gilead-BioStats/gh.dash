@@ -38,7 +38,7 @@ test_that("summarize_repo_quality reports test count and qcthat status", {
   )
 
   expect_s3_class(result, "data.frame")
-  expect_equal(result$repo, "<a href=\"https://github.com/org/repo\">org/repo</a>")
+  expect_equal(result$repo, "<a href=\"https://github.com/org/repo\" data-sort-value=\"org/repo\">org/repo</a>")
   expect_equal(result$test_count, 3L)
   expect_equal(result$qcthat_status, "Yes")
 })

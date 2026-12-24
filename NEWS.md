@@ -1,4 +1,14 @@
+# Development version
+
+- Retain REST as the default for PR-review retrieval. GraphQL remains an
+  explicit opt-in pending conclusive validation; document method selection and
+  explicit REST rollback without changing package or workflow behavior.
+
 # gh.dash v1.1.0
+
+## Bug fixes
+
+- Fixed PR Activity links across multiple repositories to group repository filters with `OR` instead of requiring every repository to match.
 
 ## Overview
 
@@ -9,6 +19,7 @@ This release adds a new Quality tab, improves repository summary reporting, and 
 - Added a **Quality** tab to the dashboard.
 - Added a **Coverage** column to the Quality tab.
 - Added totals columns in the PR tab and a total releases row to improve portfolio-level visibility.
+- Added accessible sorting to all Repository Status, PR Activity, and Quality columns, with missing data kept last.
 
 ## Improvements
 
