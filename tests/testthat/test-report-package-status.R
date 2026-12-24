@@ -231,7 +231,8 @@ test_that("sortable headers keep focusable tooltip icons outside buttons", {
   chunk_lines <- report_lines[(chunk_start + 1L):length(report_lines)]
   chunk_end <- which(chunk_lines == "```")[[1L]] - 1L
   render_env <- new.env(parent = globalenv())
-  eval(parse(text = paste(chunk_lines[seq_len(chunk_end)], collapse = "\n"))[[1L]], render_env)
+  expressions <- parse(text = paste(chunk_lines[seq_len(chunk_end)], collapse = "\n"))
+  for (expr in expressions[-length(expressions)]) eval(expr, render_env)
   status <- data.frame(
     repo = gh.dash:::format_repo_link("org", "repo"),
     latest_release = gh.dash:::format_release_summary("org", "repo", NULL, NULL),
@@ -259,6 +260,74 @@ test_that("sortable headers keep focusable tooltip icons outside buttons", {
   expect_length(buttons, 7L)
   expect_false(any(grepl("info-icon", buttons, fixed = TRUE)))
   expect_match(html, "</button>\\s*<span class=\"info-icon\"")
+})
+
+test_that("activity and quality tables expose accessible headers and numeric sort keys", {
+  report_path <- system.file("report", "package_status_report.Rmd", package = "gh.dash")
+  report_lines <- readLines(report_path, warn = FALSE)
+  chunk_start <- grep("^```\\{r status_table", report_lines)[[1L]]
+  chunk_lines <- report_lines[(chunk_start + 1L):length(report_lines)]
+  chunk_end <- which(chunk_lines == "```")[[1L]] - 1L
+  expressions <- parse(text = paste(chunk_lines[seq_len(chunk_end)], collapse = "\n"))
+  render_env <- new.env(parent = globalenv())
+  for (expr in expressions[-length(expressions)]) eval(expr, render_env)
+
+  cell_keys <- function(html) {
+    body <- regmatches(html, regexpr("(?s)<tbody>.*?</tbody>", html, perl = TRUE))
+    cells <- regmatches(body, gregexpr('<td[^>]*data-sort-value="[^"]*"[^>]*>', body, perl = TRUE))[[1L]]
+    sub('.*data-sort-value="([^"]*)".*', "\\1", cells)
+  }
+  headers <- function(html) {
+    regmatches(html, gregexpr('data-sort-type="[^"]*"', html))[[1L]]
+  }
+
+  activity <- data.frame(
+    user = c("user2", "user10", "missing", "zero", "precise", 'name&"'),
+    prs_opened = c(10, 1, NA, 0, 100, 1001),
+    prs_opened_active = c(1L, 0L, 0L, 0L, 0L, 0L),
+    prs_reviewed = c(2, 0, 1, 0, 301, 1000),
+    prs_pending_review = c(0, 12, NA, 0, 2, 0),
+    stringsAsFactors = FALSE
+  )
+  activity$pending_review_repos <- I(rep(list(character()), nrow(activity)))
+  activity$opened_active_repos <- I(rep(list(character()), nrow(activity)))
+  activity_html <- as.character(render_env$render_pr_activity_table(activity, 30))
+  expect_equal(headers(activity_html), paste0('data-sort-type="', c("text", rep("number", 4)), '"'))
+  expect_equal(cell_keys(activity_html), c(
+    "user2", "10", "2", "0", "5",
+    "user10", "1", "0", "12", "Infinity",
+    "missing", "", "1", "", "",
+    "zero", "0", "0", "0", "0",
+    "precise", "100", "301", "2", sprintf("%.17g", 100 / 301),
+    "name&amp;&quot;", "1001", "1000", "0", sprintf("%.17g", 1001 / 1000)
+  ))
+  expect_match(activity_html, "<tfoot>")
+  expect_match(activity_html, "review-requested:user10", fixed = TRUE)
+
+  quality <- data.frame(
+    repo = vapply(c("repo2", "repo10", "repo3", "repo4", "repo5", "repo6"), function(repo) {
+      gh.dash:::format_repo_link("org", repo)
+    }, character(1)),
+    coverage = c(
+      "0.0%", '<a href="https://example.com/12%25">89.7%</a>', "Unavailable", "invalid 12.0%",
+      gh.dash:::format_coverage_summary(89.74, NULL),
+      gh.dash:::format_coverage_summary(89.71, NULL)
+    ),
+    test_count = c(0L, 12L, NA_integer_, 2L, 1L, 1L),
+    qcthat_status = c("No", "Yes", "Unavailable", NA_character_, "No", "No"),
+    stringsAsFactors = FALSE
+  )
+  quality_html <- as.character(render_env$render_quality_table(quality))
+  expect_equal(headers(quality_html), paste0('data-sort-type="', c("text", "number", "number", "text"), '"'))
+  expect_equal(cell_keys(quality_html), c(
+    "org/repo2", "0", "0", "No",
+    "org/repo10", "89.7", "12", "Yes",
+    "org/repo3", "", "", "",
+    "org/repo4", "", "2", "",
+    "org/repo5", "89.7", "1", "No",
+    "org/repo6", "89.7", "1", "No"
+  ))
+  expect_match(quality_html, 'href="https://example.com/12%25"', fixed = TRUE)
 })
 
 test_that("derive_latest_release skips drafts and prereleases", {

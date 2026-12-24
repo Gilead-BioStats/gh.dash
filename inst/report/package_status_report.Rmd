@@ -499,14 +499,43 @@ cat(paste(styles, collapse = "\n"))
 ```
 
 ```{r status_table, echo=FALSE}
+sort_value <- function(html) {
+  match <- regmatches(html, regexec('data-sort-value="([^"]*)"', html))
+  if (length(match[[1]]) < 2L) "" else match[[1]][[2]]
+}
+
+sortable_header <- function(class, type, label, info_icon = NULL) {
+  htmltools::tags$th(
+    scope = "col",
+    class = class,
+    `aria-sort` = "none",
+    htmltools::tagList(
+      htmltools::tags$button(
+        type = "button",
+        class = "status-table__sort-button",
+        `data-sort-type` = type,
+        htmltools::tagList(
+          label,
+          htmltools::tags$span(
+            class = "status-table__sort-indicator",
+            `aria-hidden` = "true",
+            "\u2195"
+          )
+        )
+      ),
+      info_icon
+    )
+  )
+}
+
+numeric_sort_value <- function(value) {
+  value <- suppressWarnings(as.numeric(value))
+  if (length(value) != 1L || !is.finite(value)) "" else as.character(value)
+}
+
 render_status_table <- function(df) {
   if (!nrow(df)) {
     return(htmltools::div(class = "empty-state", "No repositories available."))
-  }
-
-  sort_value <- function(html) {
-    match <- regmatches(html, regexec('data-sort-value="([^"]*)"', html))
-    if (length(match[[1]]) < 2L) "" else match[[1]][[2]]
   }
 
   rows <- lapply(seq_len(nrow(df)), function(i) {
@@ -569,30 +598,6 @@ render_status_table <- function(df) {
   }
 
   total_prs <- sum(vapply(df$open_prs, extract_number, integer(1)))
-
-  sortable_header <- function(class, type, label, info_icon = NULL) {
-    htmltools::tags$th(
-      scope = "col",
-      class = class,
-      `aria-sort` = "none",
-      htmltools::tagList(
-        htmltools::tags$button(
-          type = "button",
-          class = "status-table__sort-button",
-          `data-sort-type` = type,
-          htmltools::tagList(
-            label,
-            htmltools::tags$span(
-              class = "status-table__sort-indicator",
-              `aria-hidden` = "true",
-              "\u2195"
-            )
-          )
-        ),
-        info_icon
-      )
-    )
-  }
 
   tfoot <- htmltools::tags$tfoot(
     htmltools::tags$tr(
@@ -711,6 +716,13 @@ render_pr_activity_table <- function(df, days) {
   rows <- lapply(seq_len(nrow(df)), function(i) {
     opened <- suppressWarnings(as.numeric(df$prs_opened[[i]]))
     reviewed <- suppressWarnings(as.numeric(df$prs_reviewed[[i]]))
+    ratio_key <- if (!is.finite(opened) || !is.finite(reviewed) || reviewed < 0) {
+      ""
+    } else if (reviewed == 0) {
+      if (opened > 0) "Infinity" else if (opened == 0) "0" else ""
+    } else {
+      sprintf("%.17g", opened / reviewed)
+    }
 
     ratio <- if (!is.finite(reviewed) || reviewed <= 0) {
       if (is.finite(opened) && opened > 0) {
@@ -806,11 +818,11 @@ render_pr_activity_table <- function(df, days) {
     )
 
     htmltools::tags$tr(
-      htmltools::tags$td(class = "status-table__cell col-pr-user", htmltools::htmlEscape(df$user[[i]])),
-      htmltools::tags$td(class = "status-table__cell status-table__cell--right col-pr-opened", opened_cell),
-      htmltools::tags$td(class = "status-table__cell status-table__cell--right col-pr-reviewed", as.character(df$prs_reviewed[[i]])),
-      htmltools::tags$td(class = "status-table__cell status-table__cell--right col-pr-pending", pending_cell),
-      htmltools::tags$td(class = "status-table__cell status-table__cell--right col-pr-ratio", ratio)
+      htmltools::tags$td(class = "status-table__cell col-pr-user", `data-sort-value` = if (is.na(df$user[[i]])) "" else df$user[[i]], htmltools::htmlEscape(df$user[[i]])),
+      htmltools::tags$td(class = "status-table__cell status-table__cell--right col-pr-opened", `data-sort-value` = numeric_sort_value(df$prs_opened[[i]]), opened_cell),
+      htmltools::tags$td(class = "status-table__cell status-table__cell--right col-pr-reviewed", `data-sort-value` = numeric_sort_value(df$prs_reviewed[[i]]), as.character(df$prs_reviewed[[i]])),
+      htmltools::tags$td(class = "status-table__cell status-table__cell--right col-pr-pending", `data-sort-value` = numeric_sort_value(pending_count), pending_cell),
+      htmltools::tags$td(class = "status-table__cell status-table__cell--right col-pr-ratio", `data-sort-value` = ratio_key, ratio)
     )
   })
 
@@ -881,11 +893,11 @@ render_pr_activity_table <- function(df, days) {
         class = "status-table status-table--compact",
         htmltools::tags$thead(
           htmltools::tags$tr(
-            htmltools::tags$th(scope = "col", class = "col-pr-user", "User"),
-            htmltools::tags$th(scope = "col", class = "status-table__cell--right col-pr-opened", "PRs Opened (Active)"),
-            htmltools::tags$th(scope = "col", class = "status-table__cell--right col-pr-reviewed", "PRs Reviewed"),
-            htmltools::tags$th(scope = "col", class = "status-table__cell--right col-pr-pending", "PRs Pending Review"),
-            htmltools::tags$th(scope = "col", class = "status-table__cell--right col-pr-ratio", "Created/Reviewed")
+            sortable_header("col-pr-user", "text", "User"),
+            sortable_header("status-table__cell--right col-pr-opened", "number", "PRs Opened (Active)"),
+            sortable_header("status-table__cell--right col-pr-reviewed", "number", "PRs Reviewed"),
+            sortable_header("status-table__cell--right col-pr-pending", "number", "PRs Pending Review"),
+            sortable_header("status-table__cell--right col-pr-ratio", "number", "Created/Reviewed")
           )
         ),
         tbody,
@@ -904,21 +916,32 @@ render_quality_table <- function(df) {
   }
 
   rows <- lapply(seq_len(nrow(df)), function(i) {
+    # The quality summary supplies coverage only at its displayed precision.
+    coverage_match <- regmatches(
+      df$coverage[[i]],
+      regexec("(?:^|>)([-+]?[0-9]+(?:\\.[0-9]+)?)%(?:<|$)", df$coverage[[i]], perl = TRUE)
+    )[[1]]
+    coverage_key <- if (length(coverage_match) == 2L) numeric_sort_value(coverage_match[[2]]) else ""
+    qcthat <- df$qcthat_status[[i]]
     htmltools::tags$tr(
       htmltools::tags$td(
         class = "status-table__cell status-table__cell--repo col-quality-repo",
+        `data-sort-value` = sort_value(df$repo[[i]]),
         htmltools::HTML(df$repo[[i]])
       ),
       htmltools::tags$td(
         class = "status-table__cell status-table__cell--right col-coverage",
+        `data-sort-value` = coverage_key,
         htmltools::HTML(df$coverage[[i]])
       ),
       htmltools::tags$td(
         class = "status-table__cell status-table__cell--right col-test-count",
+        `data-sort-value` = numeric_sort_value(df$test_count[[i]]),
         if (is.na(df$test_count[[i]])) "\u2014" else as.character(df$test_count[[i]])
       ),
       htmltools::tags$td(
         class = "status-table__cell col-qcthat",
+        `data-sort-value` = if (!is.na(qcthat) && qcthat %in% c("Yes", "No")) qcthat else "",
         htmltools::htmlEscape(df$qcthat_status[[i]])
       )
     )
@@ -966,10 +989,10 @@ render_quality_table <- function(df) {
         class = "status-table status-table--compact",
         htmltools::tags$thead(
           htmltools::tags$tr(
-            htmltools::tags$th(scope = "col", class = "col-quality-repo", "Repository"),
-            htmltools::tags$th(scope = "col", class = "status-table__cell--right col-coverage", "Test Coverage"),
-            htmltools::tags$th(scope = "col", class = "status-table__cell--right col-test-count", "# of tests"),
-            htmltools::tags$th(scope = "col", class = "col-qcthat", "uses qcthat")
+            sortable_header("col-quality-repo", "text", "Repository"),
+            sortable_header("status-table__cell--right col-coverage", "number", "Test Coverage"),
+            sortable_header("status-table__cell--right col-test-count", "number", "# of tests"),
+            sortable_header("col-qcthat", "text", "uses qcthat")
           )
         ),
         tbody
@@ -1120,7 +1143,7 @@ column_settings_js <- c(
   "            if (value === null || value.trim() === '') return null;",
   "            if (type === 'number') {",
   "              var number = Number(value);",
-  "              return Number.isFinite(number) ? number : null;",
+  "              return Number.isFinite(number) || value === 'Infinity' ? number : null;",
   "            }",
   "            if (type === 'date') {",
   "              var date = Date.parse(value);",
@@ -1137,7 +1160,7 @@ column_settings_js <- c(
   "            if (leftValue === null && rightValue === null) return left.index - right.index;",
   "            var comparison = type === 'text'",
   "              ? leftValue.localeCompare(rightValue, undefined, { numeric: true, sensitivity: 'base' })",
-  "              : leftValue - rightValue;",
+  "              : (leftValue < rightValue ? -1 : (leftValue > rightValue ? 1 : 0));",
   "            if (comparison === 0) return left.index - right.index;",
   "            return direction === 'ascending' ? comparison : -comparison;",
   "          });",
