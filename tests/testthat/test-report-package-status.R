@@ -179,6 +179,13 @@ test_that("missing repository status values are sortable as missing, not zero", 
   expect_match(no_date_release, 'data-sort-value=""')
   expect_match(no_milestone_date, 'data-sort-value=""')
   expect_match(unavailable_issues, 'data-sort-value=""')
+  partial_issues <- gh.dash:::format_issue_summary(
+    "org", "repo",
+    list(open = 7L, closed = NA_integer_),
+    list(opened = 0L, closed = 0L)
+  )
+  expect_match(partial_issues, 'data-sort-value=""')
+  expect_match(partial_issues, "Unavailable", fixed = TRUE)
   expect_match(gh.dash:::format_pr_summary("org", "repo", NULL), 'data-sort-value=""')
   expect_match(gh.dash:::format_branch_comparison("org", "repo", NULL), 'data-sort-value=""')
   expect_equal(unavailable_milestone, "")

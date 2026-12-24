@@ -391,7 +391,8 @@ format_issue_summary <- function(owner, repo, issues_snapshot, issues_90day) {
   closed_count <- issues_snapshot$closed
   opened_90  <- issues_90day$opened
   closed_90  <- issues_90day$closed
-  link_text <- if (is.na(open_count) || is.na(closed_count)) {
+  counts_available <- !is.na(open_count) && !is.na(closed_count)
+  link_text <- if (!counts_available) {
     "Unavailable"
   } else {
     sprintf("%d / %d", open_count, closed_count)
@@ -408,7 +409,7 @@ format_issue_summary <- function(owner, repo, issues_snapshot, issues_90day) {
   as.character(htmltools::tags$a(
     href = url,
     title = tooltip,
-    `data-sort-value` = status_numeric_sort_value(open_count),
+    `data-sort-value` = if (counts_available) status_numeric_sort_value(open_count) else "",
     link_text
   ))
 }
