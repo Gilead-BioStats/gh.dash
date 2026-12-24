@@ -43,6 +43,33 @@ test_that("GraphQL reviews batch PRs and paginate each connection independently"
   expect_identical(result[[2]], list())
 })
 
+test_that("GraphQL request bodies contain IDs and cursors in variables", {
+  requests <- list()
+  local_mocked_bindings(
+    gh_make_request = function(req) {
+      requests[[length(requests) + 1L]] <<- req
+      NULL
+    },
+    gh_process_response = function(raw, req) {
+      if (length(requests) == 1L) {
+        return(list(data = list(
+          p1 = review_page(more = TRUE, cursor = "next"),
+          p2 = review_page()
+        )))
+      }
+      list(data = list(p1 = review_page()))
+    },
+    .package = "gh"
+  )
+
+  gh.dash:::fetch_pull_request_reviews_batch(
+    list(list(node_id = "one"), list(node_id = "two")), token = "fixture"
+  )
+  expect_identical(requests[[1]]$body$variables, list(id1 = "one", id2 = "two"))
+  expect_identical(requests[[2]]$body$variables, list(id1 = "one", cursor1 = "next"))
+  expect_false("id1" %in% names(requests[[1]]$body))
+})
+
 test_that("GraphQL rejects partial, unavailable and stalled responses without caching", {
   responses <- list(
     list(data = list(p1 = review_page()), errors = list(list(message = "denied"))),
