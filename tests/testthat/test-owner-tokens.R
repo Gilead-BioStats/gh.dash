@@ -154,6 +154,44 @@ test_that("rendering routes release prefetch and all report sections by owner", 
   }
 })
 
+test_that("hosted reports link to the calling repository's Actions and Pages", {
+  skip_if_not_installed("rmarkdown")
+  skip_if_not(rmarkdown::pandoc_available())
+  output_dir <- tempfile()
+  dir.create(output_dir)
+  on.exit(unlink(output_dir, recursive = TRUE), add = TRUE)
+
+  render_for_repo <- function(repo) {
+    path <- rmarkdown::render(
+      input = system.file("report", "package_status_report.Rmd", package = "gh.dash"),
+      output_dir = output_dir,
+      quiet = TRUE,
+      envir = new.env(parent = globalenv()),
+      params = list(repo = repo, packageList = character(0))
+    )
+    paste(readLines(path, warn = FALSE), collapse = "\n")
+  }
+  for (repo in c("Gilead-BioStats/gh.dash", "other/dashboard")) {
+    html <- render_for_repo(repo)
+    actions <- paste0("https://github.com/", repo, "/actions")
+    expect_match(html, paste0('href="', actions, '"'), fixed = TRUE)
+    expect_match(
+      html,
+      paste0('href="', actions, '/workflows/pages/pages-build-deployment"'),
+      fixed = TRUE
+    )
+    expect_match(html, "Repository Actions", fixed = TRUE)
+    expect_match(html, "GitHub Pages build and deployment runs", fixed = TRUE)
+  }
+  for (repo in c("other/dashboard?next=evil", "other/.", "other/..")) {
+    invalid <- render_for_repo(repo)
+    expect_false(grepl("Repository Actions", invalid, fixed = TRUE))
+    expect_false(grepl("GitHub Pages build and deployment runs", invalid, fixed = TRUE))
+  }
+  local <- render_for_repo("gh.dash")
+  expect_false(grepl("Repository Actions", local, fixed = TRUE))
+})
+
 test_that("render_dash accepts owner tokens and uses the default for the registry", {
   skip_if_not_installed("rmarkdown")
   skip_if_not(rmarkdown::pandoc_available())

@@ -17,6 +17,26 @@ params:
 
 This report summarizes the current release and milestone status for a selection of `r params$title` packages hosted on GitHub.
 
+```{r publishing_workflow_link, echo=FALSE, results='asis'}
+repo <- params$repo
+if (is.character(repo) && length(repo) == 1L && !is.na(repo) &&
+    grepl("^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$", repo) &&
+    !grepl("/[.]{1,2}$", repo)) {
+  actions_url <- paste0("https://github.com/", repo, "/actions")
+  htmltools::tags$p(
+    htmltools::tags$a(
+      href = actions_url,
+      "Repository Actions"
+    ),
+    " | ",
+    htmltools::tags$a(
+      href = paste0(actions_url, "/workflows/pages/pages-build-deployment"),
+      "GitHub Pages build and deployment runs"
+    )
+  )
+}
+```
+
 ```{r setup, message=FALSE, echo=FALSE}
 library(gh.dash)
 
