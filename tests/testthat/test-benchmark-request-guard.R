@@ -185,22 +185,34 @@ test_that("quota guard stops before crossing reserves and sanitizes probe failur
   metrics$calls <- metrics$errors <- metrics$not_found <- 0L
   wrapped <- checked_request(request, metrics, guard)
   wrapped("GET /one", .token = "private-token")
-  expect_error(wrapped("GET /two", .token = "private-token"), "safety reserve")
+  reserve_error <- tryCatch(
+    wrapped("GET /two", .token = "private-token"),
+    error = identity
+  )
+  expect_identical(reserve_error$category, "quota_reserve_reached")
+  expect_equal(reserve_error$observations$quota_core_remaining, 900)
+  expect_equal(reserve_error$observations$quota_core_required, 1000)
   expect_equal(api_calls, 1L)
-  expect_false(grepl("private-token", conditionMessage(
-    tryCatch(wrapped("GET /two", .token = "private-token"),
-             error = identity)
-  ), fixed = TRUE))
+  expect_false(grepl("private-token", conditionMessage(reserve_error), fixed = TRUE))
 
   broken <- benchmark_new_quota_guard
-  expect_error(
-    broken("secret-token", function(...) stop("secret-token private payload")),
-    "Unable to verify API quota"
+  probe_error <- tryCatch(
+    broken("secret-token", function(...) {
+      stop(structure(
+        list(message = "private URL and token"),
+        class = c("http_error_403", "error", "condition")
+      ))
+    }),
+    error = identity
   )
-  expect_error(
+  expect_identical(probe_error$category, "quota_probe_failure")
+  expect_equal(probe_error$observations$quota_probe_http_status, 403)
+  expect_false(grepl("private", conditionMessage(probe_error), fixed = TRUE))
+  missing_quota <- tryCatch(
     broken("secret-token", function(...) list(resources = list())),
-    "Unable to verify API quota"
+    error = identity
   )
+  expect_identical(missing_quota$category, "quota_probe_failure")
 })
 
 test_that("quota guard fails closed without GraphQL cost and for unrouted tokens", {
@@ -219,8 +231,17 @@ test_that("quota guard fails closed without GraphQL cost and for unrouted tokens
   metrics$calls <- metrics$errors <- metrics$not_found <- 0L
   wrapped <- checked_request(request, metrics, guard)
   expect_error(wrapped("GET /api", .token = "other-token"), "Unrecognized API")
-  expect_error(wrapped("POST /graphql", .token = "known-token"), "cost was unavailable")
+  cost_error <- tryCatch(
+    wrapped("POST /graphql", .token = "known-token"),
+    error = identity
+  )
+  expect_identical(cost_error$category, "graphql_cost_unavailable")
   expect_equal(metrics$errors, 2L)
+  expect_identical(
+    metrics$failure_categories,
+    c("unrecognized_token_route", "graphql_cost_unavailable")
+  )
+  expect_true(isTRUE(metrics$graphql_cost_unavailable))
 })
 
 test_that("quota guard stops before GraphQL point reserve is crossed", {
@@ -246,8 +267,13 @@ test_that("quota guard stops before GraphQL point reserve is crossed", {
   metrics$calls <- metrics$errors <- metrics$not_found <- 0L
   wrapped <- checked_request(request, metrics, guard)
   wrapped("POST /graphql", .token = "graphql-token")
-  expect_error(wrapped("POST /graphql", .token = "graphql-token"),
-               "safety reserve")
+  reserve_error <- tryCatch(
+    wrapped("POST /graphql", .token = "graphql-token"),
+    error = identity
+  )
+  expect_identical(reserve_error$category, "quota_reserve_reached")
+  expect_equal(reserve_error$observations$quota_graphql_remaining, 400)
+  expect_equal(reserve_error$observations$quota_graphql_required, 750)
   expect_equal(graphql_calls, 1L)
   expect_equal(quota_checks, 1L)
 })
@@ -267,9 +293,93 @@ test_that("quota guard fails closed if one GraphQL response consumes the reserve
   metrics <- new.env(parent = emptyenv())
   metrics$calls <- metrics$errors <- metrics$not_found <- 0L
   wrapped <- checked_request(request, metrics, guard)
-  expect_error(wrapped("POST /graphql", .token = "graphql-token"),
-               "safety reserve")
+  reserve_error <- tryCatch(
+    wrapped("POST /graphql", .token = "graphql-token"),
+    error = identity
+  )
+  expect_identical(reserve_error$category, "quota_reserve_reached")
+  expect_equal(reserve_error$observations$quota_graphql_remaining, 200)
   expect_equal(metrics$errors, 1L)
+})
+
+test_that("safe_gh propagates quota probe failures but preserves expected 404s", {
+  skip_if_not(file.exists(guard_file))
+  source(guard_file, local = TRUE)
+
+  probes <- 0L
+  probe_request <- function(endpoint, ..., .token) {
+    if (identical(endpoint, "GET /rate_limit")) {
+      probes <<- probes + 1L
+      if (probes == 1L) {
+        return(list(resources = list(
+          core = list(remaining = 5000L), graphql = list(remaining = 2000L)
+        )))
+      }
+      stop(structure(
+        list(message = "private token and URL"),
+        class = c("http_error_403", "error", "condition")
+      ))
+    }
+    list(data = list())
+  }
+  guard <- benchmark_new_quota_guard(
+    "fixture-token", probe_request, rest_check_every = 1L
+  )
+  metrics <- new.env(parent = emptyenv())
+  metrics$calls <- metrics$errors <- metrics$not_found <- metrics$rate_limits <- 0L
+  probe_failure <- testthat::with_mocked_bindings(
+    {
+      gh.dash:::safe_gh(
+        gh::gh, "GET /repos/{owner}/{repo}", owner = "fixture",
+        repo = "repo", .token = "fixture-token"
+      )
+      tryCatch(
+        gh.dash:::safe_gh(
+          gh::gh, "GET /repos/{owner}/{repo}", owner = "fixture",
+          repo = "repo", .token = "fixture-token"
+        ),
+        error = identity
+      )
+    },
+    .package = "gh",
+    gh = checked_request(probe_request, metrics, guard)
+  )
+  expect_identical(probe_failure$category, "quota_probe_failure")
+  expect_equal(probe_failure$observations$quota_probe_http_status, 403)
+  expect_equal(metrics$calls, 1L)
+  expect_equal(metrics$errors, 1L)
+  expect_false(grepl("private", conditionMessage(probe_failure), fixed = TRUE))
+
+  missing_request <- function(endpoint, ..., .token) {
+    stop(structure(
+      list(message = "private missing resource"),
+      class = c("http_error_404", "error", "condition")
+    ))
+  }
+  missing_guard <- benchmark_new_quota_guard(
+    "fixture-token",
+    function(endpoint, ..., .token) {
+      list(resources = list(
+        core = list(remaining = 5000L), graphql = list(remaining = 2000L)
+      ))
+    }
+  )
+  missing_metrics <- new.env(parent = emptyenv())
+  missing_metrics$calls <- missing_metrics$errors <-
+    missing_metrics$not_found <- missing_metrics$rate_limits <- 0L
+  missing_result <- testthat::with_mocked_bindings(
+    gh.dash:::safe_gh(
+      gh::gh,
+      "GET /repos/{owner}/{repo}/compare/{base}...{head}",
+      owner = "fixture", repo = "repo", base = "main", head = "dev",
+      .token = "fixture-token"
+    ),
+    .package = "gh",
+    gh = checked_request(missing_request, missing_metrics, missing_guard)
+  )
+  expect_null(missing_result)
+  expect_equal(missing_metrics$not_found, 1L)
+  expect_equal(missing_metrics$errors, 0L)
 })
 
 test_that("report rendering captures failures and warnings without exposing them", {
@@ -315,6 +425,16 @@ test_that("render failure categories prefer sanitized API status over generic er
     benchmark_render_failure_category(api_metrics, review_metrics),
     "http_401"
   )
+  for (category in c(
+    "quota_reserve_reached", "quota_probe_failure",
+    "graphql_cost_unavailable", "quota_guard_failure"
+  )) {
+    api_metrics$failure_categories <- category
+    expect_identical(
+      benchmark_render_failure_category(api_metrics, review_metrics),
+      category
+    )
+  }
   api_metrics$failure_categories <- character()
   api_metrics$errors <- 0L
   expect_identical(
@@ -432,7 +552,7 @@ test_that("snapshot diagnostics identify unrecognized routed credentials", {
     ),
     error = identity
   )
-  expect_match(conditionMessage(quota_error), "quota_guard_failure", fixed = TRUE)
+  expect_match(conditionMessage(quota_error), "quota_reserve_reached", fixed = TRUE)
 })
 
 test_that("bounded quota waiting uses every credential's reset and simulated time", {

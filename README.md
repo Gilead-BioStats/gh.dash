@@ -175,7 +175,11 @@ are not included. Render failures are likewise recorded with an allow-listed
 `failure_category` (including API status, rate-limit, cache-state, phase-metric,
 and output-equivalence failures) plus scalar aggregate request/cache metrics.
 Raw render conditions, response payloads, repository identifiers, and
-credentials are never written to the results CSV.
+credentials are never written to the results CSV. Quota failures distinguish
+`quota_reserve_reached`, `quota_probe_failure`,
+`graphql_cost_unavailable`, and `quota_guard_failure`; where available, failed
+rows include only numeric core/GraphQL remaining and required thresholds, plus
+an HTTP status code for a failed rate-limit probe.
 
 During each pair the script polls every routed credential at most every 20 API
 calls and every 5 GraphQL calls, estimates usage between polls, and stops before

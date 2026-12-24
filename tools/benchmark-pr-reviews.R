@@ -163,11 +163,26 @@ failure_metrics <- function(api_metrics, review_metrics, cache_metrics) {
     review_calls = metric_value(review_metrics, "calls"),
     review_errors = metric_value(review_metrics, "errors"),
     review_rate_limits = metric_value(review_metrics, "rate_limits"),
-    graphql_cost = metric_value(review_metrics, "graphql_cost"),
+    graphql_cost = if (isTRUE(api_metrics$graphql_cost_unavailable)) {
+      NA_real_
+    } else {
+      metric_value(review_metrics, "graphql_cost")
+    },
     cache_reads = metric_value(cache_metrics, "reads"),
     cache_hits = metric_value(cache_metrics, "hits"),
     cache_misses = metric_value(cache_metrics, "misses"),
-    cache_writes = metric_value(cache_metrics, "writes")
+    cache_writes = metric_value(cache_metrics, "writes"),
+    quota_core_remaining = metric_value(api_metrics, "quota_core_remaining", NA_real_),
+    quota_graphql_remaining = metric_value(
+      api_metrics, "quota_graphql_remaining", NA_real_
+    ),
+    quota_core_required = metric_value(api_metrics, "quota_core_required", NA_real_),
+    quota_graphql_required = metric_value(
+      api_metrics, "quota_graphql_required", NA_real_
+    ),
+    quota_probe_http_status = metric_value(
+      api_metrics, "quota_probe_http_status", NA_real_
+    )
   )
 }
 

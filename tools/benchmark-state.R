@@ -129,6 +129,9 @@ benchmark_write_results <- function(state, results_path) {
     "graphql_cost", "snapshot_gh_calls", "snapshot_seconds",
     "snapshot_quota_probe_calls", "snapshot_quota_probe_seconds",
     "quota_probe_calls", "quota_probe_seconds",
+    "quota_core_remaining", "quota_graphql_remaining",
+    "quota_core_required", "quota_graphql_required",
+    "quota_probe_http_status",
     "cache_entries_expected", "cache_reads", "cache_hits",
     "cache_misses", "cache_writes", "repository_count", "pull_request_count",
     "lookback_days", "owner_token_repository_count", "source_revision", "os",
@@ -203,8 +206,10 @@ benchmark_failure_category_values <- function() {
     "benchmark_setup_failure", "report_render_failure",
     "http_401", "http_403", "http_404", "other_http_network",
     "unrecognized_token_route", "quota_guard_failure",
-    "api_rate_limit", "api_response_error", "cache_state_failure",
-    "phase_metrics_failure", "output_equivalence_failure"
+    "quota_reserve_reached", "quota_probe_failure",
+    "graphql_cost_unavailable", "api_rate_limit", "api_response_error",
+    "cache_state_failure", "phase_metrics_failure",
+    "output_equivalence_failure"
   )
 }
 
@@ -254,7 +259,10 @@ benchmark_mark_failed <- function(
   metric_names <- c(
     "all_gh_calls", "all_gh_errors", "all_gh_rate_limits", "expected_404s",
     "review_calls", "review_errors", "review_rate_limits", "graphql_cost",
-    "cache_reads", "cache_hits", "cache_misses", "cache_writes"
+    "cache_reads", "cache_hits", "cache_misses", "cache_writes",
+    "quota_core_remaining", "quota_graphql_remaining",
+    "quota_core_required", "quota_graphql_required",
+    "quota_probe_http_status"
   )
   safe_metrics <- setNames(as.list(rep(NA_real_, length(metric_names))),
                            metric_names)
