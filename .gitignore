@@ -42,6 +42,10 @@ docs/
 # Output / rendered reports
 output/
 inst/examples/output/
+/.benchmark-output/
+/*.state.rds
+/*.state.rds.previous
+/*.state.rds.new
 
 # RStudio Connect
 rsconnect/

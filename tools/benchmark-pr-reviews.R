@@ -1,17 +1,106 @@
-# Rscript tools/benchmark-pr-reviews.R <package-list.csv> <registry.csv> [pairs]
-# Run from this package's root. Only aggregate measurements are written.
+# Run from the gh.dash package root:
+# Rscript tools/benchmark-pr-reviews.R <package-list.csv> <registry.csv> [pairs<=5] [results.csv] [--resume]
+# Set GITHUB_PAT to the registry/default token. For an owner-specific repo token,
+# also set GH_DASH_OWNER, GH_DASH_OWNER_TOKEN, and a non-secret
+# GH_DASH_BENCHMARK_CREDENTIAL_SET_ID that remains stable across resumes.
+# GH_DASH_BENCHMARK_WORKLOAD_REF must be the immutable commit for the 26-repo list.
+# Only aggregate timings and request/cache counters are written to results.csv.
+
 args <- commandArgs(trailingOnly = TRUE)
-stopifnot(length(args) >= 2L)
+if (length(args) < 2L || length(args) > 5L) {
+  stop("Usage: Rscript tools/benchmark-pr-reviews.R <package-list.csv> <registry.csv> [pairs<=5] [results.csv] [--resume]",
+       call. = FALSE)
+}
 pkg_file <- normalizePath(args[[1]], mustWork = TRUE)
 registry_file <- normalizePath(args[[2]], mustWork = TRUE)
-pairs <- if (length(args) >= 3L) as.integer(args[[3]]) else 5L
-stopifnot(length(pairs) == 1L, !is.na(pairs), pairs >= 1L, pairs <= 5L)
+pairs <- if (length(args) >= 3L) suppressWarnings(as.integer(args[[3]])) else 5L
+if (length(pairs) != 1L || is.na(pairs) || pairs < 1L || pairs > 5L) {
+  stop("The number of alternating pairs must be between one and five.",
+       call. = FALSE)
+}
+results_arg <- if (length(args) >= 4L) args[[4]] else "benchmark-pr-results.csv"
+resume <- length(args) == 5L && identical(args[[5]], "--resume")
+if (length(args) == 5L && !resume) {
+  stop("The only supported fifth argument is --resume.", call. = FALSE)
+}
+results_parent <- normalizePath(dirname(results_arg), mustWork = TRUE)
+results_file <- file.path(results_parent, basename(results_arg))
+source("tools/benchmark-state.R", local = TRUE)
+benchmark_recover_state(results_file)
+
 pkgload::load_all(".", quiet = TRUE)
 options(gh_cache = FALSE)
 token <- Sys.getenv("GITHUB_PAT")
-stopifnot(nzchar(token))
+owner <- trimws(Sys.getenv("GH_DASH_OWNER"))
+owner_token <- Sys.getenv("GH_DASH_OWNER_TOKEN")
+credential_set_id <- trimws(Sys.getenv("GH_DASH_BENCHMARK_CREDENTIAL_SET_ID"))
+workload_revision <- trimws(Sys.getenv("GH_DASH_BENCHMARK_WORKLOAD_REF"))
+if (!nzchar(token)) stop("GITHUB_PAT must be supplied through the environment.", call. = FALSE)
+if (xor(nzchar(owner), nzchar(owner_token))) {
+  stop("GH_DASH_OWNER and GH_DASH_OWNER_TOKEN must be supplied together.",
+       call. = FALSE)
+}
+if (!nzchar(credential_set_id) ||
+    !grepl("^[A-Za-z0-9._-]+$", credential_set_id)) {
+  stop("Set GH_DASH_BENCHMARK_CREDENTIAL_SET_ID to a non-secret label.",
+       call. = FALSE)
+}
+if (!grepl("^[[:xdigit:]]{40}$", workload_revision)) {
+  stop("Set GH_DASH_BENCHMARK_WORKLOAD_REF to the pinned 40-character input commit SHA.",
+       call. = FALSE)
+}
+
 repos <- trimws(read.csv(pkg_file, stringsAsFactors = FALSE)$repo)
 gh.dash:::validate_repo_vector(repos)
+if (length(repos) != 26L) {
+  stop("Issue #54 requires the pinned historical 26-repository workload.",
+       call. = FALSE)
+}
+owner_repo_count <- 0L
+token_config <- list(default = token)
+if (nzchar(owner)) {
+  owner_repo_count <- sum(tolower(sub("/.*$", "", repos)) == tolower(owner))
+  if (!owner_repo_count) {
+    stop("GH_DASH_OWNER does not match a repository in the package list.",
+         call. = FALSE)
+  }
+  token_config$owners <- setNames(owner_token, owner)
+}
+
+lookback_days <- suppressWarnings(as.integer(Sys.getenv(
+  "GH_DASH_BENCHMARK_LOOKBACK_DAYS", unset = "365"
+)))
+if (length(lookback_days) != 1L || is.na(lookback_days) || lookback_days < 1L) {
+  stop("GH_DASH_BENCHMARK_LOOKBACK_DAYS must be a positive integer.",
+       call. = FALSE)
+}
+
+revision <- system2("git", c("rev-parse", "HEAD"), stdout = TRUE, stderr = FALSE)
+if (length(revision) != 1L || !grepl("^[[:xdigit:]]{40}$", revision)) {
+  stop("Unable to record the gh.dash source revision.", call. = FALSE)
+}
+metadata <- list(
+  package_list_sha256 = benchmark_file_hash(pkg_file),
+  registry_sha256 = benchmark_file_hash(registry_file),
+  revision = revision,
+  os = unname(Sys.info()[["sysname"]]),
+  r_version = R.version.string,
+  gh_version = as.character(utils::packageVersion("gh")),
+  rmarkdown_version = as.character(utils::packageVersion("rmarkdown")),
+  repository_count = length(repos),
+  owner = if (nzchar(owner)) tolower(owner) else "",
+  owner_repository_count = owner_repo_count,
+  lookback_days = lookback_days,
+  pairs = pairs,
+  credential_set_id = credential_set_id,
+  workload_revision = workload_revision
+)
+metadata_signature <- benchmark_hash(metadata)
+state <- benchmark_load_state(results_file, metadata_signature, resume)
+if (!is.null(state) && state$completed_pairs >= pairs) {
+  stop("The requested number of pairs is already complete.", call. = FALSE)
+}
+
 fetch_pulls <- gh.dash:::fetch_pull_requests_since
 summarize_prs <- gh.dash::summarize_pr_activity_by_user
 summarize_status <- gh.dash::summarize_github_repos
@@ -19,52 +108,104 @@ summarize_quality <- gh.dash:::summarize_repo_quality
 request <- gh::gh
 source("tools/benchmark-request-guard.R", local = TRUE)
 
+route_token <- function(owner_name) gh.dash:::repo_token(token_config, owner_name)
+credential_tokens <- unique(vapply(repos, function(slug) {
+  parts <- gh.dash:::split_repo_slug(slug)
+  route_token(parts$owner)
+}, character(1)))
 wait_for_budget <- function() {
-  for (attempt in seq_len(6L)) {
-    core <- request("GET /rate_limit", .token = token)$resources$core
-    if (is.null(core$remaining) || is.null(core$reset) ||
-        is.null(core$limit) || core$limit < 4500L) {
-      stop("Cannot establish a sufficient REST quota for a full benchmark pair.")
+  min_core <- 4500L
+  min_graphql <- 1000L
+  for (credential in credential_tokens) {
+    budget <- request("GET /rate_limit", .token = credential)$resources
+    core_remaining <- budget$core$remaining
+    graphql_remaining <- budget$graphql$remaining
+    if (length(core_remaining) != 1L || is.na(core_remaining) ||
+        core_remaining < min_core || length(graphql_remaining) != 1L ||
+        is.na(graphql_remaining) || graphql_remaining < min_graphql) {
+      stop(paste0(
+        "Insufficient or unknown API budget for a complete benchmark pair ",
+        "(requires at least 4500 REST and 1000 GraphQL quota units per credential). ",
+        "Completed pairs are checkpointed; retry with --resume after quota replenishes."
+      ), call. = FALSE)
     }
-    if (core$remaining >= 4500L) return(invisible(NULL))
-    seconds <- max(60, core$reset - as.numeric(Sys.time()) + 30)
-    cat(sprintf("Waiting %.0f seconds for REST quota outside measured renders.\n", seconds))
-    Sys.sleep(seconds)
   }
-  stop("REST quota remains insufficient; benchmark stopped without further load.")
+  invisible(NULL)
+}
+
+metric_value <- function(metrics, name, default = 0L) {
+  value <- metrics[[name]]
+  if (is.null(value)) default else value
+}
+metric_env <- function() {
+  metrics <- new.env(parent = emptyenv())
+  metrics$calls <- metrics$errors <- metrics$not_found <- metrics$rate_limits <- 0L
+  metrics$reads <- metrics$hits <- metrics$misses <- metrics$writes <- 0L
+  metrics
 }
 
 wait_for_budget()
 snapshot_started <- proc.time()[["elapsed"]]
-frozen_pulls <- guarded_pull_snapshot(repos, token, fetch_pulls, request)
-cat(sprintf("Snapshot: %d repositories, %d PRs, %.3f seconds\n",
+snapshot <- guarded_pull_snapshot(
+  repos, token_config, fetch_pulls, request, lookback_days, route_token
+)
+frozen_pulls <- snapshot$pulls
+snapshot_signature <- benchmark_hash(frozen_pulls)
+snapshot_seconds <- proc.time()[["elapsed"]] - snapshot_started
+if (is.null(state)) {
+  run_id <- paste(
+    format(Sys.time(), "%Y%m%dT%H%M%OS3Z", tz = "UTC"),
+    Sys.getpid(), sep = "-"
+  )
+  state <- benchmark_new_state(metadata_signature, snapshot_signature, run_id)
+  benchmark_save_state(state, results_file)
+} else if (!identical(state$snapshot_signature, snapshot_signature)) {
+  benchmark_assert_snapshot(state, snapshot_signature)
+}
+cat(sprintf("Snapshot: %d repositories, %d PRs, %d API calls, %.3f seconds\n",
             length(repos), sum(lengths(frozen_pulls)),
-            proc.time()[["elapsed"]] - snapshot_started))
+            snapshot$calls, snapshot_seconds))
 cat(R.version.string, "\n")
-cat("gh", as.character(utils::packageVersion("gh")),
-    "rmarkdown", as.character(utils::packageVersion("rmarkdown")), "\n")
+cat("gh", metadata$gh_version, "rmarkdown", metadata$rmarkdown_version, "\n")
+cat(sprintf("Source revision: %s; workload repositories: %d; lookback: %d days\n",
+            revision, length(repos), lookback_days))
+cat(sprintf("Owner-specific routing configured for %d repositories.\n",
+            owner_repo_count))
 
-measure <- function(method) {
-  metrics <- new.env(parent = emptyenv())
-  all_metrics <- new.env(parent = emptyenv())
-  all_metrics$calls <- all_metrics$errors <- all_metrics$not_found <- 0L
-  old <- options(gh.dash.pr_metrics = metrics)
-  on.exit(options(old))
+cache_dir <- function(pair) {
+  file.path(".benchmark-output", state$run_id, paste0("pair-", pair), "review-cache")
+}
+expected_paths <- function(pair) benchmark_expected_cache_paths(
+  frozen_pulls, cache_dir(pair)
+)
+
+measure <- function(method, scenario, pair) {
+  metrics <- metric_env()
+  api_metrics <- metric_env()
+  pr_metrics <- metric_env()
+  old <- options(gh.dash.pr_metrics = pr_metrics)
+  on.exit(options(old), add = TRUE)
   captured <- new.env(parent = emptyenv())
+  cache <- cache_dir(pair)
+  expected <- expected_paths(pair)
+
+  original_read_cache <- gh.dash:::read_pr_review_cache
+  original_write_cache <- gh.dash:::write_pr_review_cache
   testthat::local_mocked_bindings(
-    gh = checked_request(request, all_metrics),
+    gh = checked_request(request, api_metrics),
     .package = "gh"
   )
   testthat::local_mocked_bindings(
     fetch_pull_requests_since = function(owner, repo, token, since_date) {
-      # Pay the real listing cost in both arms, but compare the same PR snapshot.
       fetch_pulls(owner, repo, token, since_date)
       frozen_pulls[[paste(owner, repo, sep = "/")]]
     },
     summarize_pr_activity_by_user = function(repos, token, days, review_method) {
       started <- proc.time()[["elapsed"]]
-      captured$prs <- summarize_prs(repos, token, days,
-                                    use_cache = FALSE, review_method = review_method)
+      captured$prs <- summarize_prs(
+        repos, token = token_config, days = days, use_cache = TRUE,
+        cache_dir = cache, review_method = review_method
+      )
       captured$pr_seconds <- proc.time()[["elapsed"]] - started
       captured$prs
     },
@@ -80,75 +221,261 @@ measure <- function(method) {
       captured$quality_seconds <- proc.time()[["elapsed"]] - started
       captured$quality
     },
+    read_pr_review_cache = function(path) {
+      metrics$reads <- metrics$reads + 1L
+      cached <- original_read_cache(path)
+      if (is.null(cached)) {
+        metrics$misses <- metrics$misses + 1L
+      } else {
+        metrics$hits <- metrics$hits + 1L
+      }
+      cached
+    },
+    write_pr_review_cache = function(path, reviews) {
+      metrics$writes <- metrics$writes + 1L
+      original_write_cache(path, reviews)
+    },
     .package = "gh.dash"
   )
-  output_dir <- tempfile("gh-dash-benchmark-")
-  dir.create(output_dir)
-  on.exit(unlink(output_dir, recursive = TRUE), add = TRUE)
-  started <- proc.time()[["elapsed"]]
-  rmarkdown::render(
-    system.file("report", "package_status_report.Rmd", package = "gh.dash"),
-    output_dir = output_dir, output_file = "index.html", quiet = TRUE,
-    params = list(token = token, packageList = repos, title = "Benchmark",
-                  repo = "benchmark", qualification_registry_url = registry_file,
-                  pr_review_method = method),
-    envir = new.env()
+
+  output_dir <- file.path(
+    ".benchmark-output", state$run_id, paste0("pair-", pair),
+    paste0(scenario, "-", method)
   )
-  elapsed <- proc.time()[["elapsed"]] - started
-  if (all_metrics$errors > 0L) stop("Benchmark API errors invalidate this render.")
+  if (dir.exists(output_dir)) unlink(output_dir, recursive = TRUE)
+  dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+  render_started <- proc.time()[["elapsed"]]
+  render_failed <- FALSE
+  messages <- tryCatch(
+    capture.output(
+      tryCatch(
+        rmarkdown::render(
+          system.file("report", "package_status_report.Rmd", package = "gh.dash"),
+          output_dir = output_dir, output_file = "index.html", quiet = TRUE,
+          intermediates_dir = output_dir,
+          params = list(token = token_config, packageList = repos,
+                        title = "Benchmark", repo = "benchmark",
+                        qualification_registry_url = registry_file,
+                        pr_activity_days = lookback_days,
+                        pr_review_method = method),
+          envir = new.env()
+        ),
+        error = function(err) {
+          render_failed <<- TRUE
+          NULL
+        }
+      ),
+      type = "message"
+    ),
+    error = function(err) {
+      render_failed <<- TRUE
+      character(0)
+    }
+  )
+  rendered <- file.exists(file.path(output_dir, "index.html"))
+  unlink(output_dir, recursive = TRUE)
+  if (render_failed || !rendered) {
+    stop("Report render failed; detailed errors were not recorded.", call. = FALSE)
+  }
+  if (api_metrics$errors > 0L || pr_metrics$errors > 0L ||
+      api_metrics$rate_limits > 0L || pr_metrics$rate_limits > 0L) {
+    stop("Benchmark API errors invalidate this render.", call. = FALSE)
+  }
+  phases <- benchmark_parse_phase_metrics(messages)
+  benchmark_validate_cache_metrics(method, scenario, as.list(metrics), length(expected))
+  if (identical(method, "rest")) {
+    missing_cache <- expected[!file.exists(expected)]
+    if (length(missing_cache)) {
+      stop("REST review cache files could not be verified.", call. = FALSE)
+    }
+  }
   list(
-    row = data.frame(method = method, render_seconds = elapsed,
-                     pr_seconds = captured$pr_seconds,
-                     status_seconds = captured$status_seconds,
-                     quality_seconds = captured$quality_seconds,
-                     all_gh_calls = all_metrics$calls,
-                     all_gh_errors = all_metrics$errors,
-                     expected_404s = all_metrics$not_found,
-                     gh_calls = metrics$calls %||% 0L,
-                     gh_seconds = metrics$seconds %||% 0,
-                     errors = metrics$errors %||% 0L,
-                     rate_limits = metrics$rate_limits %||% 0L,
-                     graphql_cost = metrics$graphql_cost %||% 0L),
+    row = data.frame(
+      run_id = state$run_id, pair = as.integer(pair),
+      cache_condition = scenario, method = method, status = "completed",
+      render_seconds = proc.time()[["elapsed"]] - render_started,
+      release_prefetch_seconds = as.numeric(phases[["release prefetch"]]),
+      status_seconds = captured$status_seconds,
+      pr_seconds = captured$pr_seconds,
+      quality_seconds = captured$quality_seconds,
+      all_gh_calls = api_metrics$calls,
+      all_gh_errors = api_metrics$errors,
+      all_gh_rate_limits = api_metrics$rate_limits,
+      expected_404s = api_metrics$not_found,
+      review_calls = metric_value(pr_metrics, "calls"),
+      review_errors = metric_value(pr_metrics, "errors"),
+      review_rate_limits = metric_value(pr_metrics, "rate_limits"),
+      graphql_cost = metric_value(pr_metrics, "graphql_cost"),
+      snapshot_gh_calls = snapshot$calls,
+      snapshot_seconds = snapshot_seconds,
+      cache_entries_expected = length(expected),
+      cache_reads = metrics$reads, cache_hits = metrics$hits,
+      cache_misses = metrics$misses, cache_writes = metrics$writes,
+      repository_count = length(repos),
+      pull_request_count = sum(lengths(frozen_pulls)),
+      lookback_days = lookback_days, owner_token_repository_count = owner_repo_count,
+      source_revision = revision, os = metadata$os,
+      r_version = metadata$r_version, gh_version = metadata$gh_version,
+      rmarkdown_version = metadata$rmarkdown_version,
+      workload_revision = workload_revision,
+      equal_prs = NA, equal_status = NA, equal_quality = NA,
+      same_cache_state_prs = NA, same_cache_state_status = NA,
+      same_cache_state_quality = NA, all_outputs_equal = NA,
+      stringsAsFactors = FALSE
+    ),
     prs = captured$prs, status = captured$status, quality = captured$quality
   )
 }
 
-rows <- list()
-for (i in seq_len(pairs)) {
-  wait_for_budget()
-  methods <- if (i %% 2L) c("rest", "graphql") else c("graphql", "rest")
-  results <- setNames(lapply(methods, measure), methods)
-  equal_prs <- identical(results$rest$prs, results$graphql$prs)
-  equal_status <- identical(results$rest$status, results$graphql$status)
-  equal_quality <- identical(results$rest$quality, results$graphql$quality)
-  for (name in c("status", "quality")) {
-    changed <- names(results$rest[[name]])[
-      !vapply(names(results$rest[[name]]), function(column) {
-        identical(results$rest[[name]][[column]], results$graphql[[name]][[column]])
-      }, logical(1))
-    ]
-    if (length(changed)) {
-      cat("Live non-PR data drift in", name, "columns:", paste(changed, collapse = ", "), "\n")
+compare_outputs <- function(left, right) {
+  list(
+    prs = identical(left$prs, right$prs),
+    status = identical(left$status, right$status),
+    quality = identical(left$quality, right$quality)
+  )
+}
+
+safe_measure <- function(method, scenario, pair) {
+  tryCatch(
+    measure(method, scenario, pair),
+    error = function(err) {
+      state <<- benchmark_mark_failed(state, pair, scenario, method, results_file)
+      stop("Benchmark stopped; the failed arm was recorded without private error details.",
+           call. = FALSE)
     }
+  )
+}
+
+run_pair <- function(pair_index) {
+  pair_output <- file.path(
+    ".benchmark-output", state$run_id, paste0("pair-", pair_index)
+  )
+  if (dir.exists(pair_output)) unlink(pair_output, recursive = TRUE)
+  on.exit(unlink(pair_output, recursive = TRUE), add = TRUE)
+  pair_cache <- cache_dir(pair_index)
+  dir.create(pair_cache, recursive = TRUE, showWarnings = FALSE)
+
+  cold_order <- if (pair_index %% 2L) c("rest", "graphql") else c("graphql", "rest")
+  warm_order <- rev(cold_order)
+  cold <- list()
+  for (method in cold_order) {
+    cold[[method]] <- safe_measure(method, "cold", pair_index)
   }
-  pair <- do.call(rbind, lapply(results, `[[`, "row"))
-  pair$pair <- i
-  pair$equal_prs <- equal_prs
-  pair$equal_status <- equal_status
-  pair$equal_quality <- equal_quality
-  rows[[i]] <- pair
-  measurements <- do.call(rbind, rows)
-  utils::write.csv(measurements, "benchmark-pr-results.csv", row.names = FALSE)
-  print(pair, row.names = FALSE)
-  summary_file <- Sys.getenv("GITHUB_STEP_SUMMARY")
-  if (nzchar(summary_file)) {
-    cat(sprintf("\nPair %d: REST %.1fs, GraphQL %.1fs; PR/status/quality equal: %s/%s/%s\n",
-                i, results$rest$row$render_seconds, results$graphql$row$render_seconds,
-                equal_prs, equal_status, equal_quality), file = summary_file, append = TRUE)
+  cached_paths <- expected_paths(pair_index)
+  if (length(cached_paths) &&
+      (any(!file.exists(cached_paths)))) {
+    state <<- benchmark_mark_failed(
+      state, pair_index, "warm", "rest", results_file
+    )
+    stop("Cold REST run did not populate the review cache; pair was rejected.",
+         call. = FALSE)
   }
-  if (!equal_prs || any(pair$errors > 0L) || any(pair$rate_limits > 0L)) {
-    stop("Benchmark failed equivalence or observed API reliability checks.", call. = FALSE)
+
+  warm <- list()
+  for (method in warm_order) {
+    warm[[method]] <- safe_measure(method, "warm", pair_index)
+  }
+  cold_equal <- compare_outputs(cold$rest, cold$graphql)
+  warm_equal <- compare_outputs(warm$rest, warm$graphql)
+  rest_cache_equal <- compare_outputs(cold$rest, warm$rest)
+  graphql_cache_equal <- compare_outputs(cold$graphql, warm$graphql)
+  pair_rows <- do.call(rbind, lapply(c("cold", "warm"), function(condition) {
+    results <- if (condition == "cold") cold else warm
+    equality <- if (condition == "cold") cold_equal else warm_equal
+    do.call(rbind, lapply(c("rest", "graphql"), function(method) {
+      row <- results[[method]]$row
+      row$equal_prs <- equality$prs
+      row$equal_status <- equality$status
+      row$equal_quality <- equality$quality
+      cross_cache <- if (method == "rest") rest_cache_equal else graphql_cache_equal
+      row$same_cache_state_prs <- cross_cache$prs
+      row$same_cache_state_status <- cross_cache$status
+      row$same_cache_state_quality <- cross_cache$quality
+      row$all_outputs_equal <- all(
+        equality$prs, equality$status, equality$quality,
+        cross_cache$prs, cross_cache$status, cross_cache$quality
+      )
+      row
+    }))
+  }))
+  pair_valid <- all(pair_rows$all_outputs_equal) &&
+    !any(pair_rows$all_gh_errors > 0L) &&
+    !any(pair_rows$all_gh_rate_limits > 0L) &&
+    !any(pair_rows$review_errors > 0L) &&
+    !any(pair_rows$review_rate_limits > 0L)
+  if (!pair_valid) {
+    state <<- benchmark_fail_pair(state, pair_rows, pair_index, results_file)
+    stop("Benchmark pair failed output-equivalence or API-reliability checks.",
+         call. = FALSE)
+  }
+  state <<- benchmark_save_pair(state, pair_rows, pair_index, results_file)
+  print(pair_rows[, c("pair", "cache_condition", "method", "render_seconds",
+                      "pr_seconds", "all_gh_calls", "review_calls",
+                      "cache_hits", "cache_misses", "all_outputs_equal")],
+        row.names = FALSE)
+}
+
+for (pair_index in seq.int(state$completed_pairs + 1L, pairs)) {
+  wait_for_budget()
+  run_pair(pair_index)
+}
+
+state <- benchmark_finish_state(state, results_file)
+measurements <- do.call(rbind, state$rows)
+cat("Medians by cache condition (seconds):\n")
+for (condition in c("cold", "warm")) {
+  subset <- measurements[measurements$cache_condition == condition, , drop = FALSE]
+  medians <- stats::aggregate(
+    cbind(render_seconds, release_prefetch_seconds, status_seconds,
+          pr_seconds, quality_seconds) ~ method,
+    subset, stats::median
+  )
+  print(medians, row.names = FALSE)
+  if (all(c("rest", "graphql") %in% medians$method)) {
+    rest <- medians[medians$method == "rest", , drop = FALSE]
+    graphql <- medians[medians$method == "graphql", , drop = FALSE]
+    improvement <- (rest$render_seconds - graphql$render_seconds) /
+      rest$render_seconds
+    cat(sprintf("%s median render improvement: %.1f%% (%.1fs)\n",
+                condition, 100 * improvement,
+                rest$render_seconds - graphql$render_seconds))
   }
 }
-cat("Medians (seconds):\n")
-print(stats::aggregate(cbind(render_seconds, pr_seconds) ~ method, measurements, stats::median))
+if (state$completed_pairs < 5L) {
+  cat("Decision: incomplete; five valid alternating pairs are required for acceptance.\n")
+} else {
+  decision <- list()
+  for (condition in c("cold", "warm")) {
+    subset <- measurements[measurements$cache_condition == condition, , drop = FALSE]
+    medians <- stats::aggregate(
+      cbind(render_seconds, release_prefetch_seconds, status_seconds,
+            quality_seconds) ~ method,
+      subset, stats::median
+    )
+    rest <- medians[medians$method == "rest", , drop = FALSE]
+    graphql <- medians[medians$method == "graphql", , drop = FALSE]
+    timing_pass <- rest$render_seconds - graphql$render_seconds >= 30 &&
+      (rest$render_seconds - graphql$render_seconds) / rest$render_seconds >= 0.10
+    phases <- c("release_prefetch_seconds", "status_seconds", "quality_seconds")
+    regressions <- vapply(phases, function(phase) {
+      baseline <- rest[[phase]]
+      candidate <- graphql[[phase]]
+      if (baseline == 0) candidate > 0 else
+        (candidate - baseline) / baseline > 0.05
+    }, logical(1))
+    decision[[condition]] <- timing_pass && !any(regressions)
+    cat(sprintf(
+      "%s acceptance thresholds: render improvement >=10%% and >=30s: %s; other critical phases regress <=5%%: %s\n",
+      condition, timing_pass, !any(regressions)
+    ))
+  }
+  reliability_pass <- all(measurements$all_outputs_equal) &&
+    all(measurements$all_gh_errors == 0L) &&
+    all(measurements$all_gh_rate_limits == 0L) &&
+    all(measurements$review_errors == 0L) &&
+    all(measurements$review_rate_limits == 0L)
+  acceptance_pass <- all(unlist(decision)) && reliability_pass
+  cat(sprintf("Decision: %s\n",
+              if (acceptance_pass) "timing and equivalence checks passed" else
+                "acceptance criteria not met"))
+}

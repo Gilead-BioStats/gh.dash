@@ -139,3 +139,17 @@ If you use a fine-grained PAT for `GH_DASH_REPOS`, grant access to all repositor
 - Pull requests: Read (open PR counts)
 
 For public repositories, `GH_DASH_REPOS` is optional. The workflow can use the default `github.token`, but it cannot access private repositories outside the workflow repository.
+
+## Controlled PR review benchmark
+
+`tools/benchmark-pr-reviews.R` runs alternating full-report comparisons for REST and GraphQL review retrieval, with both cold and warm REST review-cache conditions. For issue #54 it requires the pinned historical 26-repository package list, not the current 15-entry report list. It freezes and fingerprints the PR-list snapshot, records phase times and aggregate request/cache counters, compares report data, and checkpoints completed pairs. It requires the `digest` package in addition to the normal development dependencies.
+
+Run it from the package root with the exact workload and registry CSVs:
+
+```sh
+Rscript tools/benchmark-pr-reviews.R package-list.csv registry.csv 5 benchmark-pr-results.csv
+```
+
+Set `GH_DASH_BENCHMARK_WORKLOAD_REF` to the immutable commit containing the historical 26-repository input. Set `GITHUB_PAT` to the default/registry credential and set the non-secret `GH_DASH_BENCHMARK_CREDENTIAL_SET_ID` to a stable label. When an organization-specific repository token is needed, set `GH_DASH_OWNER` and `GH_DASH_OWNER_TOKEN`; the default token remains in use for the registry and other owners. Supply all credentials through the environment, never command-line arguments.
+
+If a run stops between pairs for quota reasons, rerun the same command with `--resume` as the final argument. Resume is refused if the package revision, input files, credential-set label, settings, or PR snapshot changed. Checkpoint state and temporary render/cache files are ignored by Git; publish only the aggregate CSV, never temporary HTML, cache contents, input files, or checkpoint state. The script fails closed on API errors, rate limits, cache-state mismatches, missing phase timings, or report-output differences. Five valid pairs are still required for the issue's acceptance decision.

@@ -40,3 +40,40 @@ test_that("snapshot aborts on suppressed-looking PR listing failures, including 
     }
   }
 })
+
+test_that("benchmark snapshot routes owner credentials without recording them", {
+  skip_if_not(file.exists(guard_file))
+  source(guard_file, local = TRUE)
+  tokens <- list(default = "registry-token",
+                 owners = c("Gilead-BioStats" = "repositories-token"))
+  observed <- character()
+  snapshot <- guarded_pull_snapshot(
+    c("Gilead-BioStats/one", "other/two"), tokens,
+    function(owner, repo, token, since_date) {
+      observed[[length(observed) + 1L]] <<- token
+      list()
+    },
+    request = function(...) list(),
+    days = 30L,
+    route_token = function(owner) gh.dash:::repo_token(tokens, owner)
+  )
+  expect_identical(observed, c("repositories-token", "registry-token"))
+  expect_equal(length(snapshot$pulls), 2L)
+  expect_false(any(c("registry-token", "repositories-token") %in% names(snapshot)))
+})
+
+test_that("benchmark request guard counts rate limits without exposing response text", {
+  skip_if_not(file.exists(guard_file))
+  source(guard_file, local = TRUE)
+  metrics <- new.env(parent = emptyenv())
+  metrics$calls <- metrics$errors <- metrics$not_found <- 0L
+  guarded <- checked_request(function(...) {
+    stop(structure(
+      list(message = "API rate limit exceeded for private payload"),
+      class = c("http_error_403", "error", "condition")
+    ))
+  }, metrics)
+  expect_error(guarded("GET /repos/{owner}/{repo}"), "incomplete report discarded")
+  expect_equal(metrics$rate_limits, 1L)
+  expect_equal(metrics$errors, 1L)
+})
