@@ -183,9 +183,11 @@ test_that("hosted reports link to the calling repository's Actions and Pages", {
     expect_match(html, "Repository Actions", fixed = TRUE)
     expect_match(html, "GitHub Pages build and deployment runs", fixed = TRUE)
   }
-  invalid <- render_for_repo("other/dashboard?next=evil")
-  expect_false(grepl("Repository Actions", invalid, fixed = TRUE))
-  expect_false(grepl("GitHub Pages build and deployment runs", invalid, fixed = TRUE))
+  for (repo in c("other/dashboard?next=evil", "other/.", "other/..")) {
+    invalid <- render_for_repo(repo)
+    expect_false(grepl("Repository Actions", invalid, fixed = TRUE))
+    expect_false(grepl("GitHub Pages build and deployment runs", invalid, fixed = TRUE))
+  }
   local <- render_for_repo("gh.dash")
   expect_false(grepl("Repository Actions", local, fixed = TRUE))
 })
