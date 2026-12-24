@@ -1,3 +1,9 @@
+# Development version
+
+- Retain REST as the default for PR-review retrieval. GraphQL remains an
+  explicit opt-in pending conclusive validation; document method selection and
+  explicit REST rollback without changing package or workflow behavior.
+
 # gh.dash v1.1.0
 
 ## Bug fixes

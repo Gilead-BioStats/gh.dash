@@ -51,6 +51,30 @@ render_dash(
 )
 ```
 
+## PR review retrieval method
+
+REST remains the default for PR-review retrieval in the package, report, and
+reusable workflow. GraphQL batching remains an explicit opt-in pending
+conclusive validation; no performance or reliability improvement is established
+by this default-selection decision.
+
+- Local report: `render_dash(packages, pr_review_method = "graphql")` opts in;
+  `render_dash(packages, pr_review_method = "rest")` explicitly selects REST.
+- PR summary: `summarize_pr_activity_by_user(repos, review_method = "graphql")`
+  opts in; `review_method = "rest"` explicitly selects REST.
+- Direct R Markdown render: pass `params = list(pr_review_method = "graphql")`
+  (or `"rest"`) together with the other report parameters.
+- Reusable workflow: set `pr-review-method: "graphql"` in the caller's `with:`
+  block to opt in, or `pr-review-method: "rest"` to explicitly select REST.
+
+GraphQL review batching bypasses the REST disk review cache and rejects
+incomplete responses. Selecting REST controls review retrieval, not every
+report API call; other report data can still use GraphQL.
+
+Revisit the default only after repeated full-report completion without quota
+failures, with conclusive output-equivalence and reliability validation. Until
+then, retain REST; the complete controlled comparison remains unestablished.
+
 ## Rendering in Development Mode
 
 When actively editing the package (e.g. modifying `inst/report/package_status_report.Rmd` or R source files), rendered reports must be generated from the **source tree** rather than the installed copy of the package. If you run `render_dash()` straight from `library(gh.dash)`, R uses the last-installed version and your in-progress changes will not appear in the output.
@@ -127,6 +151,8 @@ jobs:
 The following inputs can be customized using the `with:` section. 
 
 - `title` : Report title displayed in the dashboard.
+- `pr-review-method` (optional): PR-review retrieval method, `"rest"` (default)
+  or `"graphql"` (explicit opt-in). Set `"rest"` for an explicit rollback.
 - `pkg-list-path` (optional): Path to a CSV file with a `repo` column containing repository slugs (default: `pkg_list.csv`).
 - `qual-repo` (optional): Qualification registry repository slug (e.g. `Gilead-BioStats/r-qualification`). 
 - `qual-path` (optional): Path to the qualification registry CSV within the repo (e.g. `qualified-releases.csv`).
